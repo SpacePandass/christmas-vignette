@@ -545,7 +545,7 @@
     </div>
 
     <div class="ctrl-group">
-      <div class="ctrl-label"><span>互动音效（吹烛 / 礼物 / 挂球）</span><span id="valSfxVol">50%</span></div>
+      <div class="ctrl-label"><span>互动音效（极光 / 吹烛 / 礼物 / 挂球）</span><span id="valSfxVol">50%</span></div>
       <input type="range" id="rngSfxVol" min="0" max="1" step="0.05" value="0.50" />
     </div>
 
@@ -4612,13 +4612,11 @@
         }
         return SONGS[this.songIndex].name;
       }
-      playMiracle(entering, useSfxVol = false) {
-        if (!this.ready || !this.musicBox) return;
-        const scale = useSfxVol ? state.sfxVolume : 1.0;
-        if (scale <= 0.001) return;
+      playMiracle(entering) {
+        if (!this.ready || !this.musicBox || state.sfxVolume <= 0.001) return;
         const notes = entering ? ['C5', 'E5', 'G5', 'B5', 'C6', 'E6', 'G6'] : ['G5', 'E5', 'D5', 'C5'];
         const now = Tone.now();
-        notes.forEach((n, i) => this.musicBox.triggerAttackRelease(n, '2n', now + i * 0.055, 0.56 * scale));
+        notes.forEach((n, i) => this.musicBox.triggerAttackRelease(n, '2n', now + i * 0.055, 0.56 * state.sfxVolume));
       }
       playGiftChime() {
         if (!this.ready || !this.musicBox || state.sfxVolume <= 0.001) return;
@@ -4743,7 +4741,7 @@
       state.blowEnergy = 1.0;
       state.candleLit = !state.candleLit;
       if (!state.candleLit) {
-        audio.playMiracle(true, true);
+        audio.playMiracle(true);
         showToast('🕯 吹灭红烛许愿 — 袅袅青烟化作桌面旋转雪花光影');
       } else {
         audio.playGiftChime();
