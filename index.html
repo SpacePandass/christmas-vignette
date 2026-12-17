@@ -1493,22 +1493,19 @@
           if (uIntensity < 0.01) discard;
           vec2 p = vUv * 2.0 - 1.0;
           float r = length(p);
-          if (r > 1.0 || r < 0.28) discard;
-          float ang = atan(p.y, p.x) + uTime * 0.105;
-          // Sixfold folded coordinates, with two forks and a small diamond on each arm.
-          float theta=abs(mod(ang+.523599,1.047198)-.523599);
-          vec2 q=vec2(cos(theta),sin(theta))*r;
-          float axis=q.y;
-          float branch=abs(q.x-q.y*.81-.54);
-          float tip=abs(q.x-q.y*.72-.72);
-          float gem=abs(abs(q.x-.72)+q.y-.19);
-          float d=min(axis,gem);
-          d=min(d,max(branch,q.y-.195));
-          d=min(d,max(tip,q.y-.105));
-          float fade=smoothstep(.36,.5,r)*(1.-smoothstep(.80,.96,r));
-          float pat=(.65*exp(-d*115.)+.2*exp(-d*26.))*fade;
-          vec3 col = mix(uColB, uColA, 0.45 + 0.55 * sin(r * 8.0 + uTime));
-          gl_FragColor = vec4(col * 1.15, pat * uIntensity * 0.38);
+          if (r > 1.0 || r < 0.34) discard;
+          float ang = atan(p.y, p.x) + uTime * 0.085;
+          // Refined warm-gold glass caustic rings + delicate 12-fold filigree rays & starry dots
+          float causticRing = exp(-pow((r - 0.54) * 26.0, 2.0)) * 0.42
+                            + exp(-pow((r - 0.74) * 20.0, 2.0)) * 0.28;
+          float spoke12 = pow(0.5 + 0.5 * cos(ang * 12.0), 18.0) * smoothstep(0.36, 0.56, r) * (1.0 - smoothstep(0.68, 0.92, r));
+          float dotAng = mod(ang + 0.261799, 0.523599) - 0.261799;
+          vec2 dp = vec2(dotAng * r, r - 0.64);
+          float starDots = exp(-dot(dp, dp) * 2400.0) * 0.85;
+          float fade = smoothstep(0.35, 0.48, r) * (1.0 - smoothstep(0.76, 0.96, r));
+          float pat = (causticRing + spoke12 * 0.45 + starDots) * fade;
+          vec3 warmGold = mix(uColA, vec3(1.0, 0.88, 0.66), 0.55);
+          gl_FragColor = vec4(warmGold * 1.15, pat * uIntensity * 0.32);
         }
       `,
     });
@@ -1573,59 +1570,56 @@
         void main() {
           if (uIntensity < 0.008) discard;
           vec3 d = normalize(vDir);
-          // Gently expand outward from the globe horizon when candle is blown out, contract back in when relit
           float elev = d.y;
-          float band = smoothstep(-0.18, 0.12, elev) * (1.0 - smoothstep(0.78, 0.98, elev));
-          float expandMask = smoothstep(0.0, 0.45, uIntensity - abs(elev - 0.22) * 0.55);
+          float band = smoothstep(-0.08, 0.16, elev) * (1.0 - smoothstep(0.76, 0.96, elev));
+          float expandMask = smoothstep(0.0, 0.42, uIntensity - abs(elev - 0.26) * 0.52);
           if (band * expandMask < 0.005) discard;
 
           float az = atan(d.x, -d.z) + uSpin;
-          vec2 uv = vec2(az / 3.14159265 * 4.5, elev * 3.4);
+          vec2 uv = vec2(az / 3.14159265 * 7.5, elev * 5.6);
 
-          // 1. Delicate golden constellation nodes & gossamer connecting lines
+          // Crisp pinhole-projector champagne-gold constellation stars, razor-thin lines & tiny 4-point glints
           vec2 cell = floor(uv);
           vec2 f = fract(uv);
           float stars = 0.0;
           float lines = 0.0;
-          vec2 centerStar = hash22(cell) * 0.62 + 0.19;
+          vec2 centerStar = hash22(cell) * 0.64 + 0.18;
           for (int oy = -1; oy <= 1; oy++) {
             for (int ox = -1; ox <= 1; ox++) {
               vec2 nb = vec2(float(ox), float(oy));
               vec2 id = cell + nb;
               vec2 h = hash22(id);
-              vec2 sp = nb + h * 0.62 + 0.19;
+              vec2 sp = nb + h * 0.64 + 0.18;
               float dist = length(f - sp);
-              float twinkle = 0.62 + 0.38 * sin(uTime * 2.1 + h.x * 24.0 + h.y * 13.0);
-              stars += exp(-dist * dist * 520.0) * twinkle * (0.45 + 0.55 * h.y);
-              // Subtle 4-point star flare on brighter constellation vertices
-              if (h.x > 0.68) {
+              float twinkle = 0.65 + 0.35 * sin(uTime * 1.9 + h.x * 26.0 + h.y * 15.0);
+              // Sharp jewel-like star pinpoint
+              stars += exp(-dist * dist * 1650.0) * twinkle * (0.45 + 0.55 * h.y);
+              // Tiny delicate 4-point sparkle on bright stars only
+              if (h.x > 0.72) {
                 vec2 dp = abs(f - sp);
-                stars += exp(-(dp.x * 75.0 + dp.y * 14.0)) * 0.32 * twinkle;
-                stars += exp(-(dp.y * 75.0 + dp.x * 14.0)) * 0.32 * twinkle;
+                float spike = exp(-(dp.x * 160.0 + dp.y * 22.0)) + exp(-(dp.y * 160.0 + dp.x * 22.0));
+                stars += spike * 0.38 * twinkle;
               }
-              if ((ox == 1 && oy == 0) || (ox == 0 && oy == 1) || (ox == 1 && oy == 1)) {
-                if (fract(h.x * 17.3 + h.y * 9.1) > 0.42) {
+              // Hair-thin golden constellation filament
+              if ((ox == 1 && oy == 0) || (ox == 0 && oy == 1)) {
+                if (fract(h.x * 19.7 + h.y * 11.3) > 0.54) {
                   float ld = segDist(f, centerStar, sp);
-                  float lenFade = 1.0 - smoothstep(0.65, 1.35, length(sp - centerStar));
-                  lines += exp(-ld * ld * 9500.0) * 0.42 * lenFade;
+                  float lenFade = 1.0 - smoothstep(0.58, 1.22, length(sp - centerStar));
+                  lines += exp(-ld * ld * 34000.0) * 0.36 * lenFade;
                 }
               }
             }
           }
 
-          // 2. Drifting projected filigree snowflakes across window frames & upper walls
-          vec2 sUv = vec2(az / 3.14159265 * 3.0 - uSpin * 0.28, elev * 2.2 + 0.12 * sin(az * 2.0 + uTime * 0.15));
-          vec2 sCell = floor(sUv);
-          vec2 sF = fract(sUv) - 0.5;
-          vec2 sH = hash22(sCell + 19.3);
-          float flakes = 0.0;
-          if (sH.x > 0.38) {
-            flakes = snowflakePat(sF - (sH - 0.5) * 0.24, uTime * 0.14 * (sH.y > 0.5 ? 1.0 : -1.0) + sH.x * 6.28);
-          }
+          // Second finer layer of distant micro-stardust rotating slightly slower
+          vec2 uv2 = vec2((az - uSpin * 0.35) / 3.14159265 * 14.0, elev * 10.0);
+          vec2 h2 = hash22(floor(uv2) + 31.7);
+          float microDist = length(fract(uv2) - (h2 * 0.6 + 0.2));
+          float microStar = step(0.45, h2.x) * exp(-microDist * microDist * 1900.0) * (0.45 + 0.55 * sin(uTime * 2.5 + h2.y * 20.0));
 
-          vec3 col = mix(uColA * 1.18, uColB * 1.10, 0.28 + 0.22 * sin(az * 2.0 + uTime * 0.35));
-          float pattern = stars * 0.85 + lines * 0.52 + flakes * 0.56;
-          float alpha = clamp(pattern * band * expandMask * uIntensity * 0.48, 0.0, 0.68);
+          vec3 col = mix(uColA * 1.15, vec3(1.0, 0.93, 0.78), 0.58);
+          float pattern = stars * 0.92 + lines * 0.42 + microStar * 0.48;
+          float alpha = clamp(pattern * band * expandMask * uIntensity * 0.52, 0.0, 0.62);
           gl_FragColor = vec4(col, alpha);
         }
       `,
