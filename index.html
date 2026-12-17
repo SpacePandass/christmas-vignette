@@ -594,6 +594,7 @@
     import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
     import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
     import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
     import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
     import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -838,9 +839,47 @@
       0.76
     );
     composer.addPass(bloomPass);
+    const filmGradePass = new ShaderPass({
+      uniforms: {
+        tDiffuse: { value: null },
+        uTime: { value: T0 },
+        uClimax: { value: state.climax },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tDiffuse;
+        uniform float uTime;
+        uniform float uClimax;
+        varying vec2 vUv;
+        void main() {
+          vec4 tex = texture2D(tDiffuse, vUv);
+          vec3 col = max(tex.rgb, vec3(0.0));
+          // Subtle cinematic split toning in linear space (cool deep shadows, warm golden highlights)
+          float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          float shadowW = 1.0 - smoothstep(0.0, 0.28, luma);
+          float hiW = smoothstep(0.32, 1.15, luma);
+          col *= mix(vec3(1.0), vec3(0.95, 0.98, 1.04 + 0.03 * uClimax), shadowW * 0.45);
+          col *= mix(vec3(1.0), vec3(1.04, 1.005, 0.96), hiW * 0.35);
+          // Soft elliptical vignette framing the snowglobe & left candle
+          vec2 d = (vUv - vec2(0.51, 0.49)) * vec2(1.22, 1.08);
+          float vig = 1.0 - smoothstep(0.42, 0.98, dot(d, d)) * 0.28;
+          col *= vig;
+          // Ultra-fine film grain to eliminate 8-bit dark banding
+          float grain = fract(sin(dot(gl_FragCoord.xy + fract(uTime * 17.3) * 100.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+          col += grain * (0.0045 + 0.003 * shadowW);
+          gl_FragColor = vec4(max(col, vec3(0.0)), tex.a);
+        }
+      `,
+    });
+    composer.addPass(filmGradePass);
     const output = new OutputPass();
-    // RenderPass and UnrealBloomPass both write in place. Keep a single MSAA surface.
-    output.needsSwap = false;
     composer.addPass(output);
 
     // === 3. Poly Haven HDRI Environment ===
@@ -1009,7 +1048,7 @@
     }
     makeLibrary();
 
-    // 3D Climax Aurora Borealis Ribbon Curtain behind the window
+    // 3D Climax Aurora Borealis Ribbon Curtain behind the window (dual organic FBM curtains, zero harsh vertical striping)
     const auroraMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -1035,17 +1074,51 @@
         uniform vec3 uColA;
         uniform vec3 uColB;
         varying vec2 vUv;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0, a = 0.5;
+          mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+          for (int i = 0; i < 4; i++) {
+            v += a * vnoise(p);
+            p = rot * p * 2.05 + vec2(1.7, 9.2);
+            a *= 0.5;
+          }
+          return v;
+        }
+        vec4 auroraCurtain(vec2 uv, float t, float scaleX, float speed, float baseY, vec3 colLow, vec3 colHigh) {
+          float warp = fbm(vec2(uv.x * scaleX + t * speed, uv.y * 0.85 - t * speed * 0.4));
+          float ridge = baseY + (warp - 0.5) * 0.26 + 0.055 * sin(uv.x * 9.0 + t * speed * 1.4);
+          float h = uv.y - ridge;
+          float verticalShape = smoothstep(-0.08, 0.05, h) * exp(-max(h, 0.0) * 3.1);
+          // Soft silky vertical drapery instead of mechanical high-frequency stripes
+          float drape = 0.58 + 0.42 * fbm(vec2(uv.x * scaleX * 3.2 + warp * 2.1 + t * speed * 0.6, uv.y * 0.65));
+          float density = verticalShape * drape;
+          vec3 col = mix(colLow, colHigh, smoothstep(0.04, 0.48, h));
+          col += uColB * 0.20 * exp(-abs(h) * 14.0);
+          return vec4(col, density);
+        }
         void main() {
-          float x=vUv.x, y=vUv.y;
-          float fold=x*32.+sin(12.*x+uTime*.33)*2.+.7*sin(x*36.-uTime*.48);
-          float foot=.22+.105*sin(fold*.53)+.058*cos(fold+uTime*.45);
-          float h=y-foot;
-          float rays=.69+.18*sin(15.*fold+y*3.)+.13*cos(29.*fold-uTime);
-          float ribbon=smoothstep(-.07,.04,h)*exp(-max(h,0.)*4.)*rays;
-          float edge=smoothstep(.0,.13,x)*(1.-smoothstep(.87,1.,x))*(1.-smoothstep(.76,1.,y));
-          vec3 col=mix(uColA,vec3(.48,.24,1.),smoothstep(.05,.46,h));
-          col+=uColB*.32*exp(-abs(h)*18.);
-          float alpha=ribbon*edge*(.085+.62*uClimax);
+          float x = vUv.x, y = vUv.y;
+          float edge = smoothstep(0.0, 0.14, x) * (1.0 - smoothstep(0.86, 1.0, x)) * (1.0 - smoothstep(0.74, 1.0, y));
+          vec4 c1 = auroraCurtain(vUv, uTime, 3.6, 0.065, 0.20, uColA, vec3(0.28, 0.46, 0.96));
+          vec4 c2 = auroraCurtain(vUv + vec2(0.17, 0.04), uTime * 0.82 + 4.0, 2.7, -0.048, 0.28, vec3(0.32, 0.84, 0.86), vec3(0.54, 0.26, 0.92));
+          vec3 col = c1.rgb * c1.a * 0.82 + c2.rgb * c2.a * 0.52;
+          float alpha = clamp((c1.a * 0.82 + c2.a * 0.52) * edge * (0.09 + 0.58 * uClimax), 0.0, 0.88);
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -1311,13 +1384,43 @@
       return m;
     }
 
-    // === 6. Rich Visible Dark Walnut Desk (Catches warm candlelight & wood grain, ZERO grazing horizon glare!) ===
+    function createWalnutRoughnessTex() {
+      const w = 1024, h = 512;
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d');
+      g.fillStyle = '#9e9e9e';
+      g.fillRect(0, 0, w, h);
+      let seed = 658;
+      const rng = () => ((seed = 1664525 * seed + 1013904223 >>> 0) / 4294967296);
+      for (let i = 0; i < 900; i++) {
+        const y = rng() * (h + 60) - 30;
+        g.strokeStyle = rng() < 0.48 ? 'rgba(218,218,218,0.28)' : 'rgba(92,92,92,0.24)';
+        g.lineWidth = 0.5 + 2.2 * rng() ** 2.4;
+        g.beginPath();
+        for (let x = 0; x <= w; x += 16) {
+          const yy = y + Math.sin(x * 0.012 + y * 0.028) * 5 + Math.cos(y * 0.06 - x * 0.02) * 2;
+          g.lineTo(x, yy);
+        }
+        g.stroke();
+      }
+      const rTex = new THREE.CanvasTexture(c);
+      rTex.wrapS = rTex.wrapT = THREE.ClampToEdgeWrapping;
+      rTex.anisotropy = 8;
+      return rTex;
+    }
+
+    // === 6. Rich Visible Dark Walnut Desk (Satin hand-rubbed walnut grain, ZERO harsh specular hot-spots!) ===
+    const deskRoughTex = createWalnutRoughnessTex();
     const tableMat = new THREE.MeshPhysicalMaterial({
       map: deskTex,
+      roughnessMap: deskRoughTex,
       color: 0xffffff,
-      roughness: .41, clearcoat:.38,clearcoatRoughness:.34,
-      metalness: 0.025,
-      envMapIntensity: 0.14,
+      roughness: 0.62,
+      clearcoat: 0.16,
+      clearcoatRoughness: 0.56,
+      metalness: 0.02,
+      envMapIntensity: 0.12,
     });
     const tableMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 6.2), tableMat);
     tableMesh.rotation.x = -Math.PI / 2;
@@ -1454,12 +1557,12 @@
     }
     heroGroup.add(rivetMesh);
 
-    // 7A-1. 24 Faceted Jewel Music-Beat Lights inlaid around the Plinth Brass Ring!
-    const jewelPalette = [0xff3248, 0xf6c465, 0x2ee8a5, 0x4ee2ff].map(c=>new THREE.Color(c));
-    const jewelGeo=new THREE.OctahedronGeometry(.036,0);
+    // 7A-1. 24 Faceted Champagne-Gold & Amber Jewel Music-Beat Lights in Brass Bezels!
+    const jewelPalette = [0xf6c86e, 0xffae52, 0xfff0d0, 0xe8bc68].map(c=>new THREE.Color(c));
+    const jewelGeo=new THREE.OctahedronGeometry(.027,0);
     const pulses=new THREE.InstancedBufferAttribute(new Float32Array(24),1).setUsage(THREE.DynamicDrawUsage);
     jewelGeo.setAttribute('pulse',pulses);
-    const jewelFinish=new THREE.MeshStandardMaterial({metalness:.35,roughness:.14});
+    const jewelFinish=new THREE.MeshStandardMaterial({metalness:.32,roughness:.12});
     jewelFinish.onBeforeCompile=shader=>{
       shader.vertexShader='attribute float pulse; varying float jewelPower;\n'+shader.vertexShader.replace(
         '#include <begin_vertex>','#include <begin_vertex>\n jewelPower=pulse;');
@@ -1467,14 +1570,19 @@
         '#include <emissivemap_fragment>','totalEmissiveRadiance=diffuseColor.rgb*jewelPower;');
     };
     const jewels=new THREE.InstancedMesh(jewelGeo,jewelFinish,24);
+    const jewelBezels=new THREE.InstancedMesh(new THREE.TorusGeometry(.030,.0065,6,14),brassMat,24);
     for(let i=0;i<24;i++){
       const a=i*Math.PI/12;
-      dummy.position.set(Math.cos(a)*1.655,.614,Math.sin(a)*1.655);
-      dummy.rotation.y=a;dummy.updateMatrix();
+      dummy.position.set(Math.cos(a)*1.654,.614,Math.sin(a)*1.654);
+      dummy.rotation.set(0,a,0);dummy.scale.set(1,1,1);dummy.updateMatrix();
       jewels.setMatrixAt(i,dummy.matrix);jewels.setColorAt(i,jewelPalette[i%4]);
+      dummy.position.set(Math.cos(a)*1.648,.614,Math.sin(a)*1.648);
+      dummy.rotation.set(0,Math.PI/2-a,0);dummy.updateMatrix();
+      jewelBezels.setMatrixAt(i,dummy.matrix);
     }
-    dummy.rotation.y=0;
+    dummy.rotation.set(0,0,0);
     heroGroup.add(jewels);
+    heroGroup.add(jewelBezels);
 
     // 7A-3. Exquisite Enlarged 3D Collector's Christmas Steam Train (ZERO clipping with desk props!)
     function createTabletopChristmasTrain() {
@@ -1940,15 +2048,31 @@
     }
     snowFloorGeo.setAttribute('color',new THREE.Float32BufferAttribute(snowTint,3));
     snowFloorGeo.computeVertexNormals();
-    const snowFloorMesh = new THREE.Mesh(
-      snowFloorGeo,
-      new THREE.MeshStandardMaterial({
-        color: 0xdce6f5, vertexColors:true,
-        roughness: 0.78,
-        metalness: 0.04,
-        envMapIntensity: 0.34,
-      })
-    );
+    const snowFloorMat = new THREE.MeshStandardMaterial({
+      color: 0xdce6f5, vertexColors:true,
+      roughness: 0.78,
+      metalness: 0.04,
+      envMapIntensity: 0.34,
+    });
+    // View-dependent crystalline snow-glitter micro-sparkles
+    snowFloorMat.onBeforeCompile = shader => {
+      shader.vertexShader = 'varying vec3 vSnowWPos;\n' + shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\nvSnowWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+      );
+      shader.fragmentShader = 'varying vec3 vSnowWPos;\n' + shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `vec3 sView = normalize(cameraPosition - vSnowWPos);
+         vec2 sCell = floor(vSnowWPos.xz * 78.0);
+         float sHash = fract(sin(dot(sCell, vec2(127.1, 311.7))) * 43758.5453);
+         float sAngle = fract(sin(dot(sCell, vec2(269.5, 183.3))) * 43758.5453) * 6.28318;
+         vec3 sMicroN = normalize(vec3(cos(sAngle) * 0.42, 0.9, sin(sAngle) * 0.42));
+         float sGlint = step(0.915, sHash) * pow(max(dot(reflect(-sView, sMicroN), normalize(vec3(0.15, 0.85, 0.45))), 0.0), 36.0);
+         gl_FragColor.rgb += vec3(1.0, 0.96, 0.88) * sGlint * 1.15;
+         #include <dithering_fragment>`
+      );
+    };
+    const snowFloorMesh = new THREE.Mesh(snowFloorGeo, snowFloorMat);
     snowFloorMesh.position.y = 0.74;
     snowFloorMesh.receiveShadow = true;
     turntableGroup.add(snowFloorMesh);
@@ -2292,6 +2416,39 @@
     starMesh.position.z = -0.014;
     starGroup.add(starMesh);
 
+    // Subtle warm-gold 4-point diffraction star-glow halo behind the crown star
+    const starFlareTex = (() => {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+      const g = c.getContext('2d');
+      const gr = g.createRadialGradient(128, 128, 2, 128, 128, 124);
+      gr.addColorStop(0, 'rgba(255,244,210,0.68)');
+      gr.addColorStop(0.22, 'rgba(255,204,112,0.28)');
+      gr.addColorStop(0.55, 'rgba(246,180,82,0.06)');
+      gr.addColorStop(1, 'rgba(246,180,82,0.0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+      g.save(); g.translate(128, 128);
+      for (const ang of [0, Math.PI / 2, Math.PI / 4, -Math.PI / 4]) {
+        g.save(); g.rotate(ang);
+        const len = (ang === 0 || ang === Math.PI / 2) ? 118 : 66;
+        const lg = g.createLinearGradient(-len, 0, len, 0);
+        lg.addColorStop(0, 'rgba(255,220,145,0)');
+        lg.addColorStop(0.5, (ang === 0 || ang === Math.PI / 2) ? 'rgba(255,244,214,0.42)' : 'rgba(255,225,160,0.18)');
+        lg.addColorStop(1, 'rgba(255,220,145,0)');
+        g.fillStyle = lg;
+        g.fillRect(-len, -1.6, len * 2, 3.2);
+        g.restore();
+      }
+      g.restore();
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    })();
+    const starFlare = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: starFlareTex, color: 0xffe2a2, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.72
+    }));
+    starFlare.scale.set(0.66, 0.66, 1);
+    starGroup.add(starFlare);
+
     const treeStarLight = new THREE.PointLight(0xffcb68, 2.8, 5.8, 1.5);
     treeStarLight.position.set(0, 2.09, 0.34);
     treeGroup.add(treeStarLight);
@@ -2326,6 +2483,12 @@
       const lampLight = new THREE.PointLight(0xffb852, 0.72, 2.6, 1.8);
       lampLight.position.set(0, 1.04, 0);
       g.add(lampLight);
+      const lampHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: starFlareTex, color: 0xffc66e, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.36
+      }));
+      lampHalo.position.set(0, 1.04, 0);
+      lampHalo.scale.set(0.46, 0.46, 1);
+      g.add(lampHalo);
       return g;
     }
     const streetlamp = buildMiniatureStreetlamp();
@@ -3415,25 +3578,42 @@
     }
     const flyingSanta = createFlyingSantaSleigh();
 
-    // 7E. Refractive crystal shell with a thin-film surface
-    // Bake fern crystals once. Only the lower rim samples the tile.
+    // 7E. Refractive crystal shell with refined hand-blown glass optics & organic rim frost
     function frostTile(){
       const c=document.createElement('canvas');c.width=1024;c.height=256;
       const g=c.getContext('2d');
       let seed=351;
       const sample=()=>((seed=seed*16807%2147483647)/2147483647);
+      // Soft misty condensation band at the very bottom collar
+      const mist=g.createLinearGradient(0,256,0,64);
+      mist.addColorStop(0,'rgba(218,242,255,0.46)');
+      mist.addColorStop(0.35,'rgba(210,238,255,0.16)');
+      mist.addColorStop(1,'rgba(210,238,255,0.0)');
+      g.fillStyle=mist;
+      g.fillRect(0,0,1024,256);
       function fern(len,depth){
-        g.lineWidth=.6+depth*.56;
+        g.lineWidth=.45+depth*.42;
         g.beginPath();g.moveTo(0,0);g.lineTo(0,-len);g.stroke();
-        if(depth)for(let j=1;j<=5;j++)for(const side of [-1,1]){
-          g.save();g.translate(0,-len*j/6);g.rotate(side*.81);
-          fern(len*(.42-j*.05),depth-1);g.restore();
+        if(depth)for(let j=1;j<=4;j++)for(const side of [-1,1]){
+          g.save();g.translate(0,-len*j/5);g.rotate(side*.74);
+          fern(len*(.44-j*.055),depth-1);g.restore();
         }
       }
-      g.strokeStyle='#dffaff';
-      for(let i=0;i<105;i++){
-        g.save();g.translate(40+sample()*944,260);g.rotate(sample()*1.24-.62);
-        g.globalAlpha=.38+sample()*.6;fern(30+sample()**3*175,2);g.restore();
+      g.strokeStyle='rgba(226,246,255,0.85)';
+      for(let i=0;i<78;i++){
+        const bx=24+sample()*976;
+        const heightMod=0.45+0.55*Math.sin(bx/1024*Math.PI*6.0+1.1)*Math.cos(bx/1024*Math.PI*4.0);
+        g.save();g.translate(bx,258);g.rotate(sample()*1.16-.58);
+        g.globalAlpha=.16+sample()*.34;
+        fern((22+sample()**2.6*132)*(0.55+0.55*Math.abs(heightMod)),2);
+        g.restore();
+      }
+      // Delicate frost rime micro-specks
+      for(let i=0;i<360;i++){
+        const x=sample()*1024, y=135+Math.pow(sample(),0.55)*120;
+        const r=0.5+sample()*1.5;
+        g.fillStyle=`rgba(235,249,255,${(0.12+sample()*0.38).toFixed(2)})`;
+        g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill();
       }
       const map=new THREE.CanvasTexture(c);map.wrapS=THREE.RepeatWrapping;
       return map;
@@ -3480,69 +3660,76 @@
           vec3 N = normalize(vNormalW);
           vec3 V = normalize(vViewDir);
           float ndotv = clamp(dot(N, V), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndotv, 4.4);
+          float fresnel = pow(1.0 - ndotv, 4.8);
 
-          // Thin-film soap-bubble / crystal rainbow strictly at grazing angle
-          float phase = (1.0 - ndotv) * 7.5 + vLocalPos.y * 1.4 + uTime * 0.25;
+          // Restrained crystal-glass thin-film dispersion (pure clear crystal, not soap-bubble magenta)
+          float phase = (1.0 - ndotv) * 6.2 + vLocalPos.y * 1.1 + uTime * 0.18;
           vec3 rainbow = 0.5 + 0.5 * cos(phase + vec3(0.0, 2.094, 4.188));
-          vec3 rimCol = mix(mix(uColB, uColA, 0.38), rainbow, 0.58);
+          vec3 crystalTint = mix(vec3(0.74, 0.88, 1.0), mix(uColB, uColA, 0.42), 0.48);
+          vec3 rimCol = mix(crystalTint, rainbow, 0.24 + 0.10 * uClimax);
 
-          // Crisp soft studio window reflection arc on upper-left & warm candle glint on lower-left
+          // Soft curved studio-window specular arcs (replaces hard cross-bar reflection)
           vec3 L1 = normalize(vec3(-0.62, 0.72, 0.55));
           vec3 H1 = normalize(L1 + V);
-          vec3 reflected = reflect(-V, N);
-          vec2 pane = abs(reflected.xy - vec2(-0.74,0.48));
-          vec2 border = smoothstep(vec2(0.08,0.17), vec2(0.17,0.34), pane);
-          vec2 bars = smoothstep(vec2(0.003),vec2(0.018),pane);
-          float specWindow = (1.-border.x)*(1.-border.y)*bars.x*bars.y
-                           * smoothstep(0.1,0.4,reflected.z)*0.25
-                           + pow(max(dot(N,H1),0.),24.)*0.14;
-          float edge = exp(-pow(abs(ndotv - 0.175)*48.,2.));
-          fresnel += 0.35*edge;
-          float arc = exp(-pow(abs(ndotv-.29)*18.,2.)) *
-                (pow(max(0.,dot(N,normalize(vec3(-.84,.51,.32)))),18.)
-                +.7*pow(max(0.,dot(N,normalize(vec3(.79,.55,.34)))),26.));
-          specWindow += .68*arc;
+          vec3 L3 = normalize(vec3(0.68, 0.62, 0.42));
+          vec3 H3 = normalize(L3 + V);
+          float softDomeSpec = pow(max(dot(N, H1), 0.0), 34.0) * 0.22
+                             + pow(max(dot(N, H3), 0.0), 48.0) * 0.13;
+          float edge = exp(-pow(abs(ndotv - 0.165) * 52.0, 2.0));
+          fresnel += 0.28 * edge;
+          float arc = exp(-pow(abs(ndotv - 0.28) * 16.0, 2.0)) *
+                (pow(max(0.0, dot(N, normalize(vec3(-0.82, 0.54, 0.34)))), 14.0) * 0.72
+                + pow(max(0.0, dot(N, normalize(vec3(0.79, 0.56, 0.34)))), 22.0) * 0.48);
+          float specWindow = softDomeSpec + 0.62 * arc;
 
-          vec3 L2 = normalize(vec3(-2.76, -0.94, .76)-vLocalPos);
+          vec3 L2 = normalize(vec3(-2.76, -0.94, 0.76) - vLocalPos);
           vec3 H2 = normalize(L2 + V);
-          float specCandle = pow(max(dot(N, H2), 0.0), 165.0) * uCandle;
+          float specCandle = pow(max(dot(N, H2), 0.0), 150.0) * uCandle * 1.15;
 
-          vec3 col = rimCol * fresnel * (0.72 + 0.38 * uClimax) * uIridescence
-                   + vec3(0.88, 0.95, 1.0) * specWindow
-                   + vec3(1.0, 0.68, 0.32) * specCandle;
+          vec3 col = rimCol * fresnel * (0.64 + 0.34 * uClimax) * uIridescence
+                   + vec3(0.90, 0.96, 1.0) * specWindow
+                   + vec3(1.0, 0.70, 0.36) * specCandle;
 
-          // Center alpha ~0.008 -> 100% crystal transparent!
-          float alpha = clamp(fresnel * (0.58 + 0.16 * uClimax) * uIridescence + specWindow * 0.68 + specCandle * 0.45, 0.0, 0.85);
-          // Fade out bottom glass seam seamlessly into the brass collar
+          // Center remains crystal clear
+          float alpha = clamp(fresnel * (0.50 + 0.14 * uClimax) * uIridescence + specWindow * 0.62 + specCandle * 0.48, 0.0, 0.82);
           alpha *= smoothstep(-1.255, -1.14, vLocalPos.y);
-          // Refract the opaque scene already captured by Three for the pocket watch.
-          vec2 st=gl_FragCoord.xy/transmissionSamplerSize;
-          vec3 nView=mat3(viewMatrix)*N;
-          vec3 ray=mat3(viewMatrix)*(-V);
-          vec3 bent=refract(ray,nView,1./1.46);
-          vec2 bend=(bent.xy-ray.xy)*vec2(transmissionSamplerSize.y/transmissionSamplerSize.x,1.)
-                    *.016/max(length(vViewDir),.75);
-          float power=smoothstep(.03,.38,1.-ndotv);
-          vec3 base=texture2D(transmissionSamplerMap,clamp(st+bend,0.,1.)).rgb;
-          if(power>.01){
-            base.r=texture2D(transmissionSamplerMap,clamp(st+bend*1.028,0.,1.)).r;
-            base.b=texture2D(transmissionSamplerMap,clamp(st+bend*.972,0.,1.)).b;
+
+          // Refract the opaque scene captured by Three's transmission pass with subtle edge dispersion
+          vec2 st = gl_FragCoord.xy / transmissionSamplerSize;
+          vec3 nView = mat3(viewMatrix) * N;
+          vec3 ray = mat3(viewMatrix) * (-V);
+          vec3 bent = refract(ray, nView, 1.0 / 1.46);
+          vec2 bend = (bent.xy - ray.xy) * vec2(transmissionSamplerSize.y / transmissionSamplerSize.x, 1.0)
+                    * 0.017 / max(length(vViewDir), 0.75);
+          float power = smoothstep(0.04, 0.42, 1.0 - ndotv);
+          vec3 base = texture2D(transmissionSamplerMap, clamp(st + bend, 0.0, 1.0)).rgb;
+          if (power > 0.01) {
+            base.r = texture2D(transmissionSamplerMap, clamp(st + bend * 1.024, 0.0, 1.0)).r;
+            base.b = texture2D(transmissionSamplerMap, clamp(st + bend * 0.976, 0.0, 1.0)).b;
           }
-          float inner=exp(-abs(ndotv-.265)*70.);
-          col+=vec3(.43,.68,.83)*inner;
-          alpha=clamp(alpha+inner*.19,0.,.94);
-          float lens=smoothstep(-1.245,-1.18,vLocalPos.y);
-          float coverage=alpha+lens*(1.-alpha);
-          vec3 result=(col*alpha+base*lens*(1.-alpha))/max(coverage,.0001);
-          if(vLocalPos.y<-.74){
-            float h=(vLocalPos.y+1.24)*2.;
-            vec2 tile=vec2(atan(vLocalPos.x,vLocalPos.z)*.95493,h);
-            float ice=texture2D(uFrost,tile).a*(.48+.4*uClimax)*(1.-smoothstep(.62,1.,h));
-            result=mix(result,vec3(.56,.85,1.),ice);
-            coverage+=ice*(1.-coverage);
+          // Subtle glass wall thickness inner reflection ring
+          float inner = exp(-abs(ndotv - 0.255) * 62.0);
+          col += mix(vec3(0.52, 0.74, 0.90), uColA, 0.18) * inner * 0.82;
+          alpha = clamp(alpha + inner * 0.16, 0.0, 0.92);
+
+          float lens = smoothstep(-1.245, -1.18, vLocalPos.y);
+          float coverage = alpha + lens * (1.0 - alpha);
+          vec3 result = (col * alpha + base * lens * (1.0 - alpha)) / max(coverage, 0.0001);
+
+          // Organic rim frost with view-dependent ice crystal glints
+          if (vLocalPos.y < -0.74) {
+            float ang = atan(vLocalPos.x, vLocalPos.z);
+            float waveH = 0.78 + 0.22 * sin(ang * 5.0 + 0.7) * cos(ang * 3.0);
+            float h = clamp((vLocalPos.y + 1.24) * 2.0 / waveH, 0.0, 1.0);
+            vec2 tile = vec2(ang * 0.95493, h);
+            float iceMask = texture2D(uFrost, tile).a * (0.42 + 0.34 * uClimax) * (1.0 - smoothstep(0.58, 1.0, h));
+            float glintSeed = fract(sin(dot(floor(vec2(ang * 90.0, vLocalPos.y * 120.0)), vec2(12.9898, 78.233))) * 43758.5453);
+            float glint = step(0.965, glintSeed) * pow(max(dot(N, H1), 0.0), 12.0) * iceMask * 2.2;
+            vec3 frostCol = mix(vec3(0.72, 0.90, 1.0), uColA * 0.95 + vec3(0.25), 0.18) + vec3(glint);
+            result = mix(result, frostCol, iceMask);
+            coverage += iceMask * (1.0 - coverage);
           }
-          gl_FragColor=vec4(result,coverage);
+          gl_FragColor = vec4(result, coverage);
         }
       `,
     };
@@ -3853,22 +4040,69 @@
         new THREE.Vector2(0.178, 0.50), new THREE.Vector2(0.165, 0.56),
         new THREE.Vector2(0.12, 0.53), new THREE.Vector2(0.0, 0.51),
       ];
-      const waxMesh = new THREE.Mesh(
-        new THREE.LatheGeometry(waxProfile, 36),
-        new THREE.MeshStandardMaterial({
-          map: waxTex,
-          emissiveMap: waxTex,
-          emissive: 0xff8a40,
-          emissiveIntensity: 0.52,
-          roughness: 0.46,
-          metalness: 0.02,
-        })
-      );
+      const waxMat = new THREE.MeshStandardMaterial({
+        map: waxTex,
+        emissiveMap: waxTex,
+        emissive: 0xff8a40,
+        emissiveIntensity: 0.56,
+        roughness: 0.42,
+        metalness: 0.02,
+      });
+      const waxMesh = new THREE.Mesh(new THREE.LatheGeometry(waxProfile, 36), waxMat);
       waxMesh.position.y = 0.37;
       waxMesh.castShadow = true;
       candleGroup.add(waxMesh);
+
+      // Glossy melted wax pool inside the top crater + curved blackened wick with glowing ember tip
+      const poolMesh = new THREE.Mesh(
+        new THREE.CircleGeometry(0.125, 28),
+        new THREE.MeshPhysicalMaterial({
+          color: 0xffc688,
+          emissive: 0xff7b29,
+          emissiveIntensity: 0.65,
+          roughness: 0.12,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.12,
+        })
+      );
+      poolMesh.rotation.x = -Math.PI / 2;
+      poolMesh.position.y = 0.886;
+      candleGroup.add(poolMesh);
+
+      const wickCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.88, 0),
+        new THREE.Vector3(0.004, 0.915, 0.002),
+        new THREE.Vector3(0.011, 0.945, 0.005),
+      ]);
+      const wickMesh = new THREE.Mesh(
+        new THREE.TubeGeometry(wickCurve, 8, 0.0045, 6, false),
+        new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 0.92 })
+      );
+      candleGroup.add(wickMesh);
+      const emberMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.0065, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xff6218 })
+      );
+      emberMesh.position.set(0.011, 0.946, 0.005);
+      candleGroup.add(emberMesh);
+
       const drips=new THREE.Group();candleGroup.add(drips);
-      const paraffin=new THREE.MeshStandardMaterial({color:0xd73224,roughness:.34,emissive:0x701108});
+      // Unified height-graded subsurface scatter on wax drips so they glow peach-orange near the flame and deep crimson below
+      const paraffin=new THREE.MeshStandardMaterial({
+        color:0xc92a24, roughness:.32, emissive:0xff7426, emissiveIntensity:0.56
+      });
+      paraffin.onBeforeCompile = shader => {
+        shader.vertexShader = 'varying float vDripY;\n' + shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvDripY = position.y;'
+        );
+        shader.fragmentShader = 'varying float vDripY;\n' + shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          `float sssH = smoothstep(0.62, 0.93, vDripY);
+           vec3 sssCol = mix(vec3(0.28, 0.03, 0.02), vec3(1.0, 0.56, 0.22), sssH * sssH);
+           totalEmissiveRadiance *= sssCol * (0.28 + 1.35 * sssH);`
+        );
+      };
       for(let i=0;i<17;i++){
         const a=i*2*Math.PI/17, x=Math.sin(a),z=Math.cos(a);
         const len=.035+.26*Math.pow(.5+.5*Math.cos(i*2.37),3);
@@ -3884,6 +4118,26 @@
       const flamePlane2 = flamePlane1.clone();
       flamePlane2.rotation.y = Math.PI / 2;
       candleGroup.add(flamePlane2);
+
+      // Soft warm atmospheric halo around candle flame
+      const haloTex = (() => {
+        const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+        const g = c.getContext('2d');
+        const gr = g.createRadialGradient(64, 64, 2, 64, 64, 64);
+        gr.addColorStop(0, 'rgba(255,215,140,0.45)');
+        gr.addColorStop(0.32, 'rgba(255,140,56,0.18)');
+        gr.addColorStop(1, 'rgba(255,90,20,0.0)');
+        g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+        const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+      })();
+      const candleHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: haloTex, color: 0xffaa52, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.72
+      }));
+      candleHalo.position.set(0, 1.02, 0);
+      candleHalo.scale.set(0.92, 0.92, 1);
+      candleGroup.add(candleHalo);
+      window.__candlePool = poolMesh.material;
+      window.__candleHalo = candleHalo;
 
       const candleHit = new THREE.Mesh(
         new THREE.CylinderGeometry(0.32, 0.32, 1.35, 10),
@@ -3961,6 +4215,17 @@
       if (!books) return;
       books.position.set(3.82, 0.0, -0.68);
       books.rotation.y = -0.52;
+      // Gently tone down bright top-page striping so the books blend harmoniously into the dark walnut study
+      books.traverse(obj => {
+        if (obj.isMesh && obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach(m => {
+            if (m.color) m.color.multiplyScalar(0.72);
+            if ('envMapIntensity' in m) m.envMapIntensity = 0.28;
+            if ('roughness' in m) m.roughness = Math.max(m.roughness ?? 0.6, 0.76);
+          });
+        }
+      });
       batchRigid(books);
       scene.add(books);
       addContactShadow(3.82, -0.68, 0.88, 0.74, 0.82);
@@ -4092,13 +4357,28 @@
       }
       const letter=new THREE.Group();
       letter.position.set(2.52,.022,2.05);letter.rotation.y=-.32;
-      const paper=new THREE.MeshStandardMaterial({color:0xe0bd88,roughness:.81});
+      // Aged warm parchment paper texture with soft edge vignette & fine linen fibers
+      const parchmentTex = (() => {
+        const c = document.createElement('canvas'); c.width = 256; c.height = 160;
+        const g = c.getContext('2d');
+        g.fillStyle = '#c4a06c'; g.fillRect(0, 0, 256, 160);
+        for (let i = 0; i < 420; i++) {
+          g.fillStyle = (i & 1) ? 'rgba(90,58,28,0.07)' : 'rgba(248,230,192,0.06)';
+          g.fillRect(random() * 256, random() * 160, 2 + random() * 14, 1);
+        }
+        const vg = g.createRadialGradient(128, 80, 30, 128, 80, 148);
+        vg.addColorStop(0, 'rgba(0,0,0,0)');
+        vg.addColorStop(1, 'rgba(42,24,10,0.34)');
+        g.fillStyle = vg; g.fillRect(0, 0, 256, 160);
+        const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+      })();
+      const paper=new THREE.MeshStandardMaterial({map:parchmentTex,color:0xd8ba8c,roughness:.88});
       const envelope=new THREE.Mesh(new RoundedBoxGeometry(.8,.022,.47,2,.009),paper);
       letter.add(envelope);
       const flap=new THREE.Shape();
       flap.moveTo(-.397,.23);flap.lineTo(.397,.23);flap.lineTo(.0,-.082);flap.closePath();
       const lid=new THREE.Mesh(new THREE.ExtrudeGeometry(flap,{depth:.006,bevelEnabled:false}),
-        new THREE.MeshStandardMaterial({color:0xf3d498,roughness:.89}));
+        new THREE.MeshStandardMaterial({map:parchmentTex,color:0xe2c596,roughness:.92}));
       lid.rotation.x=-Math.PI/2;lid.position.y=.012;letter.add(lid);
       const seal=new THREE.Mesh(new THREE.CylinderGeometry(.077,.087,.019,22),berry);
       seal.position.set(0,.028,.044);letter.add(seal);
@@ -5104,10 +5384,12 @@
       deskSnowProjMat.uniforms.uTime.value = state.simTime;
       deskSnowProjMat.uniforms.uIntensity.value = state.wishProjection;
       if (window.__candleRefs) {
-        window.__waxDrip.emissiveIntensity=state.candleLit ? .62 : .04;
+        window.__waxDrip.emissiveIntensity=state.candleLit ? .56 : .04;
+        if (window.__candlePool) window.__candlePool.emissiveIntensity = state.candleLit ? 0.65 : 0.02;
+        if (window.__candleHalo) window.__candleHalo.visible = state.candleLit;
         window.__candleRefs.flamePlane1.visible = state.candleLit;
         window.__candleRefs.flamePlane2.visible = state.candleLit;
-        window.__candleRefs.waxMat.emissiveIntensity = state.candleLit ? 0.52 : 0.06;
+        window.__candleRefs.waxMat.emissiveIntensity = state.candleLit ? 0.56 : 0.06;
       }
       if (window.__updateCandleSmoke) {
         window.__updateCandleSmoke(dt, state.simTime, !state.candleLit);
@@ -5125,6 +5407,9 @@
       starGroup.rotateY(Math.sin(t * 1.4) * 0.35);
       villageGlass.color.setRGB(2.6 + .5*state.beat + state.climax + 0.15*Math.sin(t*3), 1.04 + 0.12*Math.sin(t*2), 0.24);
       starMat.emissiveIntensity = 1.25 + .52*state.beat + 0.42 * state.climax + 0.30 * state.audioEnergy;
+      starFlare.material.opacity = 0.62 + 0.22 * state.climax + 0.14 * state.beat;
+      const flareScale = 0.62 + 0.14 * state.climax + 0.06 * Math.sin(t * 2.4);
+      starFlare.scale.set(flareScale, flareScale, 1);
       treeStarLight.intensity = 1.25 + 1.2 * state.climax + 0.54 * state.audioEnergy;
       treeStarLight.color.copy(state.goldColor);
 
@@ -5145,6 +5430,8 @@
 
       auroraMat.uniforms.uTime.value = t;
       auroraMat.uniforms.uClimax.value = state.climax;
+      filmGradePass.uniforms.uTime.value = t;
+      filmGradePass.uniforms.uClimax.value = state.climax;
 
       snowSystem.mat.uniforms.uTime.value = t;
       snowSystem.mat.uniforms.uClimax.value = state.climax;
