@@ -545,6 +545,11 @@
     </div>
 
     <div class="ctrl-group">
+      <div class="ctrl-label"><span>互动音效（吹烛 / 礼物 / 挂球）</span><span id="valSfxVol">50%</span></div>
+      <input type="range" id="rngSfxVol" min="0" max="1" step="0.05" value="0.50" />
+    </div>
+
+    <div class="ctrl-group">
       <div class="ctrl-label">
         <span>3D 弧面黄铜铭牌</span>
         <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--gold);">
@@ -684,6 +689,7 @@
       snowIntensity: 1.0,
       iridescence: 0.95,
       bloomStrength: 0.40,
+      sfxVolume: 0.50,
       plaqueTitle: "NOËL D'OR",
       plaqueSub: 'MERRY CHRISTMAS · 2026',
       simTime: T0,
@@ -4606,16 +4612,19 @@
         }
         return SONGS[this.songIndex].name;
       }
-      playMiracle(entering) {
+      playMiracle(entering, useSfxVol = false) {
         if (!this.ready || !this.musicBox) return;
+        const scale = useSfxVol ? state.sfxVolume : 1.0;
+        if (scale <= 0.001) return;
         const notes = entering ? ['C5', 'E5', 'G5', 'B5', 'C6', 'E6', 'G6'] : ['G5', 'E5', 'D5', 'C5'];
         const now = Tone.now();
-        notes.forEach((n, i) => this.musicBox.triggerAttackRelease(n, '2n', now + i * 0.055, 0.56));
+        notes.forEach((n, i) => this.musicBox.triggerAttackRelease(n, '2n', now + i * 0.055, 0.56 * scale));
       }
       playGiftChime() {
-        if (!this.ready || !this.musicBox) return;
+        if (!this.ready || !this.musicBox || state.sfxVolume <= 0.001) return;
         const now = Tone.now();
-        ['G5', 'C6', 'E6', 'G6'].forEach((n, i) => this.musicBox.triggerAttackRelease(n, '4n', now + i * 0.045, 0.62));
+        const vel = 0.62 * state.sfxVolume;
+        ['G5', 'C6', 'E6', 'G6'].forEach((n, i) => this.musicBox.triggerAttackRelease(n, '4n', now + i * 0.045, vel));
       }
       playWindClick() {
         if (!this.ready || !this.bell) return;
@@ -4734,7 +4743,7 @@
       state.blowEnergy = 1.0;
       state.candleLit = !state.candleLit;
       if (!state.candleLit) {
-        audio.playMiracle(true);
+        audio.playMiracle(true, true);
         showToast('🕯 吹灭红烛许愿 — 袅袅青烟化作桌面旋转雪花光影');
       } else {
         audio.playGiftChime();
@@ -5190,6 +5199,11 @@
       state.bloomStrength = v;
       document.getElementById('valBloom').textContent = v.toFixed(2);
       bloomPass.strength = v;
+    });
+    document.getElementById('rngSfxVol').addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      state.sfxVolume = v;
+      document.getElementById('valSfxVol').textContent = `${Math.round(v * 100)}%`;
     });
 
     // Live 3D Curved Brass Plaque Engraving
