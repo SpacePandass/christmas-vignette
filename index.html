@@ -452,6 +452,7 @@
     </header>
 
     <div class="top-actions hud-interactive">
+      <button class="pill-btn" id="btnCozy" title="静夜陪伴模式：壁炉风雪白噪音 + 铭牌时钟 (F)">🌙 静夜陪伴</button>
       <button class="pill-btn" id="btnClimax" title="切换零点极光奇迹 (Space)">✦ 极光奇迹</button>
       <button class="pill-btn" id="btnGiftDrop" title="圣诞老人空投礼物 (G)">🎁 空投礼物</button>
       <button class="pill-btn" id="btnShake" title="摇一摇雪景球暴雪 (S)">❄ 摇一摇</button>
@@ -463,10 +464,10 @@
       <div class="bottom-hint">
         <span><kbd>拖拽</kbd> 360° 环绕</span>
         <span><kbd>点树</kbd> 挂许愿彩球</span>
-        <span><kbd>G</kbd> 空投礼物</span>
+        <span><kbd>F</kbd> 静夜陪伴</span>
+        <span><kbd>B</kbd> 吹烛星空</span>
         <span><kbd>S</kbd> 摇雪球</span>
         <span><kbd>J</kbd> 午夜演出</span>
-        <span><kbd>C</kbd> 导出明信片</span>
         <span><kbd>H</kbd> 纯净</span>
       </div>
       <div class="shot-pills hud-interactive">
@@ -547,6 +548,22 @@
     <div class="ctrl-group">
       <div class="ctrl-label"><span>互动音效（极光 / 吹烛 / 礼物 / 挂球）</span><span id="valSfxVol">50%</span></div>
       <input type="range" id="rngSfxVol" min="0" max="1" step="0.05" value="0.50" />
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-label"><span>静夜陪伴 · 壁炉与专注书桌</span><span id="valCozyState">八音盒模式</span></div>
+      <div class="action-row" style="margin-bottom:8px;">
+        <button class="drawer-btn" id="btnCozyDrawer">🌙 开启静夜陪伴 (F)</button>
+      </div>
+      <div class="action-row" style="margin-bottom:8px;">
+        <button class="drawer-btn active" data-plaque="custom">铭牌刻字</button>
+        <button class="drawer-btn" data-plaque="clock">实时时钟</button>
+        <button class="drawer-btn" data-plaque="pomodoro">25m 番茄钟</button>
+      </div>
+      <div class="action-row">
+        <button class="drawer-btn" id="btnPomoToggle">▶ 开始专注</button>
+        <button class="drawer-btn" id="btnPomoReset">↺ 重置 25:00</button>
+      </div>
     </div>
 
     <div class="ctrl-group">
@@ -683,6 +700,11 @@
       themeInterval: 10.0,
       themePhase: 0.0,
       countdownMode: false,
+      cozyMode: false,
+      plaqueMode: 'custom',
+      pomoRunning: false,
+      pomoRemaining: 25 * 60,
+      pomoIsBreak: false,
       audioEnergy: 0.0,
       goldColor: new THREE.Color('#f6c465'),
       auroraColor: new THREE.Color('#4ee2d8'),
@@ -1494,6 +1516,124 @@
     deskSnowProj.rotation.x = -Math.PI / 2;
     deskSnowProj.position.set(0.68, 0.008, 0.0);
     scene.add(deskSnowProj);
+
+    // Full-Room Starlight & Constellation Dome Projection (snowglobe turns into a celestial lantern when candle is blown out!)
+    const roomStarProjMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: T0 },
+        uIntensity: { value: 0.0 },
+        uSpin: { value: 0.0 },
+        uColA: { value: state.goldColor },
+        uColB: { value: state.auroraColor },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime;
+        uniform float uIntensity;
+        uniform float uSpin;
+        uniform vec3 uColA;
+        uniform vec3 uColB;
+        varying vec3 vDir;
+
+        vec2 hash22(vec2 p) {
+          p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+          return fract(sin(p) * 43758.5453);
+        }
+        float segDist(vec2 p, vec2 a, vec2 b) {
+          vec2 pa = p - a, ba = b - a;
+          float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+          return length(pa - ba * h);
+        }
+        float snowflakePat(vec2 p, float rot) {
+          float c = cos(rot), s = sin(rot);
+          p = mat2(c, -s, s, c) * p;
+          float r = length(p);
+          if (r > 0.44) return 0.0;
+          float a = abs(mod(atan(p.y, p.x) + 0.523599, 1.047198) - 0.523599);
+          vec2 q = vec2(cos(a), sin(a)) * r;
+          float arm = q.y;
+          float b1 = abs(q.x - q.y * 0.8 - 0.16);
+          float b2 = abs(q.x - q.y * 0.72 - 0.28);
+          float d = min(arm, max(b1, q.y - 0.095));
+          d = min(d, max(b2, q.y - 0.065));
+          float fade = 1.0 - smoothstep(0.28, 0.42, r);
+          return (0.72 * exp(-d * 95.0) + 0.22 * exp(-d * 24.0)) * fade;
+        }
+        void main() {
+          if (uIntensity < 0.008) discard;
+          vec3 d = normalize(vDir);
+          // Gently expand outward from the globe horizon when candle is blown out, contract back in when relit
+          float elev = d.y;
+          float band = smoothstep(-0.18, 0.12, elev) * (1.0 - smoothstep(0.78, 0.98, elev));
+          float expandMask = smoothstep(0.0, 0.45, uIntensity - abs(elev - 0.22) * 0.55);
+          if (band * expandMask < 0.005) discard;
+
+          float az = atan(d.x, -d.z) + uSpin;
+          vec2 uv = vec2(az / 3.14159265 * 4.5, elev * 3.4);
+
+          // 1. Delicate golden constellation nodes & gossamer connecting lines
+          vec2 cell = floor(uv);
+          vec2 f = fract(uv);
+          float stars = 0.0;
+          float lines = 0.0;
+          vec2 centerStar = hash22(cell) * 0.62 + 0.19;
+          for (int oy = -1; oy <= 1; oy++) {
+            for (int ox = -1; ox <= 1; ox++) {
+              vec2 nb = vec2(float(ox), float(oy));
+              vec2 id = cell + nb;
+              vec2 h = hash22(id);
+              vec2 sp = nb + h * 0.62 + 0.19;
+              float dist = length(f - sp);
+              float twinkle = 0.62 + 0.38 * sin(uTime * 2.1 + h.x * 24.0 + h.y * 13.0);
+              stars += exp(-dist * dist * 520.0) * twinkle * (0.45 + 0.55 * h.y);
+              // Subtle 4-point star flare on brighter constellation vertices
+              if (h.x > 0.68) {
+                vec2 dp = abs(f - sp);
+                stars += exp(-(dp.x * 75.0 + dp.y * 14.0)) * 0.32 * twinkle;
+                stars += exp(-(dp.y * 75.0 + dp.x * 14.0)) * 0.32 * twinkle;
+              }
+              if ((ox == 1 && oy == 0) || (ox == 0 && oy == 1) || (ox == 1 && oy == 1)) {
+                if (fract(h.x * 17.3 + h.y * 9.1) > 0.42) {
+                  float ld = segDist(f, centerStar, sp);
+                  float lenFade = 1.0 - smoothstep(0.65, 1.35, length(sp - centerStar));
+                  lines += exp(-ld * ld * 9500.0) * 0.42 * lenFade;
+                }
+              }
+            }
+          }
+
+          // 2. Drifting projected filigree snowflakes across window frames & upper walls
+          vec2 sUv = vec2(az / 3.14159265 * 3.0 - uSpin * 0.28, elev * 2.2 + 0.12 * sin(az * 2.0 + uTime * 0.15));
+          vec2 sCell = floor(sUv);
+          vec2 sF = fract(sUv) - 0.5;
+          vec2 sH = hash22(sCell + 19.3);
+          float flakes = 0.0;
+          if (sH.x > 0.38) {
+            flakes = snowflakePat(sF - (sH - 0.5) * 0.24, uTime * 0.14 * (sH.y > 0.5 ? 1.0 : -1.0) + sH.x * 6.28);
+          }
+
+          vec3 col = mix(uColA * 1.18, uColB * 1.10, 0.28 + 0.22 * sin(az * 2.0 + uTime * 0.35));
+          float pattern = stars * 0.85 + lines * 0.52 + flakes * 0.56;
+          float alpha = clamp(pattern * band * expandMask * uIntensity * 0.48, 0.0, 0.68);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const roomStarProj = new THREE.Mesh(new THREE.SphereGeometry(5.85, 48, 32), roomStarProjMat);
+    roomStarProj.position.set(0.68, 1.98, 0.0);
+    roomStarProj.visible = false;
+    scene.add(roomStarProj);
 
     // === 7. HERO 3D CHRISTMAS SNOWGLOBE MUSIC BOX ===
     const heroGroup = new THREE.Group();
@@ -2712,40 +2852,114 @@
           }
         }
       }
-      // A scarf, carrot and stovepipe hat beside the path
-      origin(-.18,snowHeight(-.18,.944)-.002,.944,.27);
-      put(orb,snow,0,.106,0,.216,.234,.216);
-      put(orb,snow,0,.255,0,.163,.163,.163);
-      put(drum,red,0,.198,0,.165,.041,.165);
-      put(cube,red,.047,.154,.091,.04,.122,.021,.18);
-      put(drum,coal,0,.326,0,.198,.016,.198);
-      put(drum,coal,0,.37,0,.129,.086,.129);
-      put(drum,red,0,.348,0,.132,.021,.132);
-      for(const s of [-1,1]){
-        put(orb,coal,s*.031,.266,.073,.019,.019,.019);
-        put(cube,trim,s*.119,.168,0,.013,.126,.014,-s*.94);
+      // Living Snowman (independent group so he can gently shake off a falling snowflake!)
+      const snowmanGroup = new THREE.Group();
+      snowmanGroup.position.set(-.18, snowHeight(-.18, .944) - .002, .944);
+      snowmanGroup.rotation.y = .27;
+      turntableGroup.add(snowmanGroup);
+      {
+        const sOrigin = new THREE.Matrix4();
+        const sParts = [];
+        const sPut = (shape, color, x, y, z, w, h, d, rz = 0, ry = 0) => {
+          const m = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color, roughness: shape === coal ? .45 : .78, metalness: .04 }));
+          m.position.set(x, y, z);
+          m.rotation.set(0, ry, rz);
+          m.scale.set(w, h, d);
+          snowmanGroup.add(m);
+          sParts.push(m);
+        };
+        sPut(orb, snow, 0, .106, 0, .216, .234, .216);
+        sPut(orb, snow, 0, .255, 0, .163, .163, .163);
+        sPut(drum, red, 0, .198, 0, .165, .041, .165);
+        sPut(cube, red, .047, .154, .091, .04, .122, .021, .18);
+        sPut(drum, coal, 0, .326, 0, .198, .016, .198);
+        sPut(drum, coal, 0, .37, 0, .129, .086, .129);
+        sPut(drum, red, 0, .348, 0, .132, .021, .132);
+        for (const s of [-1, 1]) {
+          sPut(orb, coal, s * .031, .266, .073, .019, .019, .019);
+          sPut(cube, trim, s * .119, .168, 0, .013, .126, .014, -s * .94);
+        }
+        sPut(orb, 0xff7113, 0, .244, .092, .028, .028, .081);
+        for (let i = -2; i <= 2; i++) sPut(lump, coal, i * .012, .221 + i * i * .002, .074, .008, .008, .008);
+        for (const s of [-1, 1]) {
+          sPut(lump, 0xff9676, s * .051, .247, .062, .028, .014, .012);
+          sPut(lump, red, s * .166, .212, 0, .043, .052, .038, -s * .6);
+          sPut(lump, snow, s * .034, .27, .082, .006, .006, .006);
+        }
+        sPut(lump, snow, .011, .412, 0, .129, .024, .125);
+        for (let i = 0; i < 2; i++) sPut(orb, coal, 0, .094 + i * .048, .106, .019, .019, .019);
+        batchRigid(snowmanGroup);
       }
-      put(orb,0xff7113,0,.244,.092,.028,.028,.081);
-      for(let i=-2;i<=2;i++)put(lump,coal,i*.012,.221+i*i*.002,.074,.008,.008,.008);
-      for(const s of [-1,1]){
-        put(lump,0xff9676,s*.051,.247,.062,.028,.014,.012);
-        put(lump,red,s*.166,.212,0,.043,.052,.038,-s*.6);
-        put(lump,snow,s*.034,.27,.082,.006,.006,.006);
+      window.__snowmanGroup = snowmanGroup;
+
+      // Living Snow Hare (independent body + articulated head that gazes up at the passing Santa sleigh!)
+      const rabbitGroup = new THREE.Group();
+      rabbitGroup.position.set(.678, snowHeight(.678, .74), .74);
+      rabbitGroup.rotation.y = -.64;
+      turntableGroup.add(rabbitGroup);
+      const rabbitHead = new THREE.Group();
+      rabbitHead.position.set(0, .112, .012);
+      rabbitGroup.add(rabbitHead);
+      {
+        const rPut = (parent, shape, color, x, y, z, w, h, d, rz = 0) => {
+          const m = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color, roughness: .78, metalness: .02 }));
+          m.position.set(x, y, z);
+          m.rotation.z = rz;
+          m.scale.set(w, h, d);
+          parent.add(m);
+        };
+        rPut(rabbitGroup, orb, snow, 0, .057, 0, .109, .147, .127);
+        for (const s of [-1, 1]) rPut(rabbitGroup, lump, snow, s * .034, .023, .047, .053, .044, .079);
+        rPut(rabbitGroup, lump, snow, 0, .048, -.067, .068, .068, .069);
+
+        rPut(rabbitHead, orb, snow, 0, .026, .008, .112, .102, .105);
+        for (const s of [-1, 1]) {
+          rPut(rabbitHead, orb, snow, s * .026, .094, .006, .038, .113, .036, -s * .17);
+          rPut(rabbitHead, lump, 0xf1a39b, s * .026, .097, .020, .02, .084, .012, -s * .17);
+          rPut(rabbitHead, lump, coal, s * .028, .032, .054, .012, .014, .012);
+        }
+        rPut(rabbitHead, lump, 0xba6366, 0, .019, .062, .014, .01, .009);
+        batchRigid(rabbitHead);
       }
-      put(lump,snow,.011,.412,0,.129,.024,.125);
-      for(let i=0;i<2;i++) put(orb,coal,0,.094+i*.048,.106,.019,.019,.019);
-      // Snow hare in the gap between the parcels and the fence.
-      origin(.678,snowHeight(.678,.74),.74,-.64);
-      put(orb,snow,0,.057,0,.109,.147,.127);
-      put(orb,snow,0,.138,.02,.112,.102,.105);
-      for(const s of [-1,1]){
-        put(orb,snow,s*.026,.206,.018,.038,.113,.036,-s*.17);
-        put(lump,0xf1a39b,s*.026,.209,.032,.02,.084,.012,-s*.17);
-        put(lump,coal,s*.028,.144,.066,.012,.014,.012);
-        put(lump,snow,s*.034,.023,.047,.053,.044,.079);
-      }
-      put(lump,0xba6366,0,.131,.074,.014,.01,.009);
-      put(lump,snow,0,.048,-.067,.068,.068,.069);
+      window.__rabbitGroup = rabbitGroup;
+      window.__rabbitHead = rabbitHead;
+
+      // Cozy passing silhouette inside the left foreground cabin's warm window
+      const cabinSilMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: { uTime: villageTime },
+        vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          precision highp float;
+          uniform float uTime;
+          varying vec2 vUv;
+          void main() {
+            // Every ~12s a gentle figure strolls past the warm cabin window
+            float cycle = fract(uTime / 12.5);
+            float walk = smoothstep(0.18, 0.56, cycle);
+            float fade = smoothstep(0.18, 0.25, cycle) * (1.0 - smoothstep(0.49, 0.56, cycle));
+            if (fade < 0.01) discard;
+            float cx = mix(-0.15, 1.15, walk);
+            float bob = 0.03 * abs(sin(walk * 18.0));
+            vec2 p = vUv - vec2(cx, 0.24 + bob);
+            float head = smoothstep(0.16, 0.09, length((p - vec2(0.0, 0.34)) * vec2(1.25, 1.0)));
+            float body = smoothstep(0.24, 0.13, length(p * vec2(1.15, 0.62)));
+            float sil = clamp(max(head, body), 0.0, 1.0);
+            float edge = smoothstep(0.0, 0.12, vUv.x) * (1.0 - smoothstep(0.88, 1.0, vUv.x));
+            gl_FragColor = vec4(0.14, 0.05, 0.02, sil * fade * edge * 0.62);
+          }
+        `,
+      });
+      const cabinSil = new THREE.Mesh(new THREE.PlaneGeometry(0.155, 0.12), cabinSilMat);
+      const silBase = new THREE.Matrix4().compose(
+        new THREE.Vector3(-.895, .827, .135),
+        new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), .48),
+        new THREE.Vector3(1.09, 1.09, 1.09)
+      );
+      cabinSil.position.set(0.12, 0.115, 0.206).applyMatrix4(silBase);
+      cabinSil.rotation.y = .48;
+      turntableGroup.add(cabinSil);
 
       for(const a of [2.14,3.4,4.8]) {
         for(let i=0;i<6;i++){
@@ -2870,19 +3084,131 @@
           vec4 mv=modelViewMatrix*vec4(p,1.);
           gl_Position=projectionMatrix*mv;
           gl_PointSize=clamp((.046+f*.16)*1210.*pixelRatio/max(.1,-mv.z),1.,150.);
-          opacity=.145*smoothstep(0.,.06,f)*(1.-smoothstep(.2,1.,f));
+          float hearthPulse = 0.62 + 0.55 * pow(0.5 + 0.5 * sin(clock * 0.48 + position.x * 3.1), 2.0);
+          opacity=.155*hearthPulse*smoothstep(0.,.06,f)*(1.-smoothstep(.2,1.,f));
         }`,
       fragmentShader:`
         varying float opacity;
         void main(){
           vec2 p=gl_PointCoord-.5;
-          gl_FragColor=vec4(.72,.8,.92,opacity*(1.-smoothstep(.0,.25,dot(p,p))));
+          gl_FragColor=vec4(.76,.83,.94,opacity*(1.-smoothstep(.0,.25,dot(p,p))));
         }`
     }));
     turntableGroup.add(chimneySmoke);
+
+    // Big snowflake drifting onto snowman's hat + playful shake-off snow puff!
+    const snowStoryFlake = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.022, 0),
+      new THREE.MeshBasicMaterial({ color: 0xf4fbff, transparent: true, opacity: 0.92 })
+    );
+    snowStoryFlake.scale.set(1.2, 0.32, 1.2);
+    turntableGroup.add(snowStoryFlake);
+    const puffN = 10;
+    const puffPos = new Float32Array(puffN * 3);
+    const puffVel = new Float32Array(puffN * 3);
+    const puffLife = new Float32Array(puffN);
+    const puffGeo = new THREE.BufferGeometry();
+    puffGeo.setAttribute('position', new THREE.BufferAttribute(puffPos, 3).setUsage(THREE.DynamicDrawUsage));
+    puffGeo.setAttribute('aLife', new THREE.BufferAttribute(puffLife, 1).setUsage(THREE.DynamicDrawUsage));
+    const puffPts = new THREE.Points(puffGeo, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uScale: pointScale },
+      vertexShader: `attribute float aLife; uniform float uScale; varying float vL;
+        void main(){ vL=aLife; vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv;
+        gl_PointSize=clamp((4.+6.*aLife)*uScale/max(-mv.z,.4),1.,12.); }`,
+      fragmentShader: `varying float vL; void main(){ if(vL<=0.01)discard; vec2 d=gl_PointCoord-.5;
+        float a=1.-smoothstep(0.,.25,dot(d,d)); gl_FragColor=vec4(.95,.98,1.,a*vL*.9); }`,
+    }));
+    puffPts.frustumCulled = false;
+    turntableGroup.add(puffPts);
+
     let clockMinute=-1;
-    function updateTown(t){
+    let lastSnowCycle = -1;
+    const _rabbitWorld = new THREE.Vector3();
+    const _sleighLocal = new THREE.Vector3();
+    function updateTown(t, dt = 0.016){
       villageTime.value=sparkleTime.value=t;
+      // 1. Snowman micro-story: every ~13s a big snowflake lands on his hat -> playful shake!
+      const sm = window.__snowmanGroup;
+      if (sm) {
+        const period = 13.5;
+        const cycleIdx = Math.floor(t / period);
+        const phase = (t % period) / period;
+        const hatTopY = sm.position.y + 0.425;
+        if (phase < 0.24) {
+          const u = phase / 0.24;
+          snowStoryFlake.visible = true;
+          snowStoryFlake.position.set(
+            sm.position.x + Math.sin(u * 6.0) * 0.06 * (1 - u),
+            hatTopY + (1 - u) * 0.85,
+            sm.position.z + Math.cos(u * 5.0) * 0.05 * (1 - u)
+          );
+          snowStoryFlake.rotation.y = t * 2.4;
+          sm.rotation.z *= 0.85;
+          sm.scale.y += (1.0 - sm.scale.y) * 0.15;
+        } else if (phase < 0.34) {
+          const u = (phase - 0.24) / 0.10;
+          snowStoryFlake.visible = false;
+          if (cycleIdx !== lastSnowCycle) {
+            lastSnowCycle = cycleIdx;
+            for (let i = 0; i < puffN; i++) {
+              const a = (i / puffN) * Math.PI * 2 + Math.random() * 0.4;
+              puffPos[i * 3] = sm.position.x;
+              puffPos[i * 3 + 1] = hatTopY;
+              puffPos[i * 3 + 2] = sm.position.z;
+              puffVel[i * 3] = Math.cos(a) * (0.18 + Math.random() * 0.14);
+              puffVel[i * 3 + 1] = 0.14 + Math.random() * 0.16;
+              puffVel[i * 3 + 2] = Math.sin(a) * (0.18 + Math.random() * 0.14);
+              puffLife[i] = 1.0;
+            }
+          }
+          sm.rotation.z = Math.sin(u * Math.PI * 5.0) * 0.16 * (1 - u);
+          sm.scale.y = 1.0 - 0.06 * Math.sin(u * Math.PI * 2.0) * (1 - u);
+        } else {
+          snowStoryFlake.visible = false;
+          sm.rotation.z = Math.sin(t * 1.1) * 0.015;
+          sm.scale.y = 1.0;
+        }
+        let pDirty = false;
+        for (let i = 0; i < puffN; i++) {
+          if (puffLife[i] > 0) {
+            pDirty = true;
+            puffLife[i] = Math.max(0, puffLife[i] - dt * 1.1);
+            puffPos[i * 3] += puffVel[i * 3] * dt;
+            puffPos[i * 3 + 1] += puffVel[i * 3 + 1] * dt;
+            puffPos[i * 3 + 2] += puffVel[i * 3 + 2] * dt;
+            puffVel[i * 3 + 1] -= dt * 0.42;
+          }
+        }
+        if (pDirty) {
+          puffGeo.attributes.position.needsUpdate = true;
+          puffGeo.attributes.aLife.needsUpdate = true;
+        }
+      }
+
+      // 2. Rabbit micro-story: gazes up & turns head to follow the flying Santa sleigh when nearby!
+      const rg = window.__rabbitGroup;
+      const rh = window.__rabbitHead;
+      if (rg && rh && typeof flyingSanta !== 'undefined' && flyingSanta.getSleighPos) {
+        const sp = flyingSanta.getSleighPos();
+        // Convert sleigh position (in heroGroup space) into turntableGroup local space
+        const c = Math.cos(-turntableGroup.rotation.y), s = Math.sin(-turntableGroup.rotation.y);
+        _sleighLocal.set(sp.x * c + sp.z * s, sp.y, -sp.x * s + sp.z * c);
+        const dx = _sleighLocal.x - rg.position.x;
+        const dy = _sleighLocal.y - (rg.position.y + 0.14);
+        const dz = _sleighLocal.z - rg.position.z;
+        const dist = Math.hypot(dx, dy, dz);
+        const interested = Math.max(0, 1.0 - Math.max(0, dist - 1.05) / 0.85);
+        const desiredYaw = Math.atan2(dx, dz) - rg.rotation.y;
+        const clampedYaw = THREE.MathUtils.clamp(Math.atan2(Math.sin(desiredYaw), Math.cos(desiredYaw)), -0.78, 0.78);
+        const targetPitch = -interested * 0.46 + Math.sin(t * 2.2) * 0.03;
+        const targetYaw = interested * clampedYaw + Math.sin(t * 0.9) * 0.04;
+        const k = Math.min(1, dt * 4.5);
+        rh.rotation.x += (targetPitch - rh.rotation.x) * k;
+        rh.rotation.y += (targetYaw - rh.rotation.y) * k;
+        rg.scale.y = 1.0 + 0.025 * Math.sin(t * 2.6);
+      }
+
       const minute=Math.floor(Date.now()/60000);
       if(minute===clockMinute)return;
       clockMinute=minute;
@@ -3580,7 +3906,7 @@
         }
       }
 
-      return { update, dropGift, hitMesh: sleighHit };
+      return { update, dropGift, hitMesh: sleighHit, getSleighPos: () => orbitPivot.position };
     }
     const flyingSanta = createFlyingSantaSleigh();
 
@@ -4492,6 +4818,14 @@
         this.pad = null;
         this.bell = null;
         this.loop = null;
+        this.cozyActive = false;
+        this.cozyGain = null;
+        this.hearthNoise = null;
+        this.windNoise = null;
+        this.crackleSynth = null;
+        this.distantBell = null;
+        this.cozyTimer = null;
+        this.nextBellAt = 0;
       }
       async ensureInit() {
         if (this.ready || typeof Tone === 'undefined') return;
@@ -4500,10 +4834,40 @@
         if (this.ready) return;
         const limiter = new Tone.Limiter(-1).toDestination();
         this.masterGain = new Tone.Gain(0.0).connect(limiter);
+        this.cozyGain = new Tone.Gain(0.0).connect(limiter);
         this.analyser = new Tone.Analyser('fft', 32);
         this.masterGain.connect(this.analyser);
         const reverb = new Tone.Reverb({ decay: 3.6, wet: 0.34 }).connect(this.masterGain);
         const delay = new Tone.FeedbackDelay({ delayTime: '8n.', feedback: 0.18, wet: 0.12 }).connect(reverb);
+
+        // Cozy Fireplace + Snowy Wind + Distant Bell synthesis bus
+        const cozyReverb = new Tone.Reverb({ decay: 5.5, wet: 0.42 }).connect(this.cozyGain);
+        const hearthFilter = new Tone.Filter(185, 'lowpass').connect(this.cozyGain);
+        this.hearthNoise = new Tone.Noise('brown');
+        this.hearthNoise.volume.value = -16;
+        this.hearthNoise.connect(hearthFilter);
+
+        const windFilter = new Tone.Filter({ frequency: 480, type: 'bandpass', Q: 1.8 }).connect(cozyReverb);
+        const windLfo = new Tone.LFO(0.075, 290, 740).start();
+        windLfo.connect(windFilter.frequency);
+        this.windNoise = new Tone.Noise('pink');
+        this.windNoise.volume.value = -21;
+        this.windNoise.connect(windFilter);
+
+        const crackleFilter = new Tone.Filter({ frequency: 2200, type: 'bandpass', Q: 1.4 }).connect(this.cozyGain);
+        this.crackleSynth = new Tone.NoiseSynth({
+          noise: { type: 'white' },
+          envelope: { attack: 0.001, decay: 0.016, sustain: 0.0, release: 0.01 },
+          volume: -21,
+        }).connect(crackleFilter);
+
+        this.distantBell = new Tone.FMSynth({
+          harmonicity: 2.01,
+          modulationIndex: 2.4,
+          oscillator: { type: 'sine' },
+          envelope: { attack: 0.03, decay: 3.8, sustain: 0.0, release: 4.2 },
+          volume: -20,
+        }).connect(cozyReverb);
 
         this.musicBox = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'sine' },
@@ -4644,6 +5008,63 @@
         this.feltPiano.triggerAttackRelease(['G5', 'B5'], '8n', now, 0.55);
         this.feltPiano.triggerAttackRelease(['G5', 'B5'], '4n', now + 0.18, 0.52);
       }
+      playDistantBell(note = 'E3') {
+        if (!this.ready || !this.distantBell) return;
+        this.distantBell.triggerAttackRelease(note, '2n', Tone.now(), 0.48);
+      }
+      async setCozy(enabled) {
+        await this.ensureInit();
+        if (!this.ready) return false;
+        this.cozyActive = enabled;
+        if (enabled) {
+          this.masterGain.gain.rampTo(0.0, 0.8);
+          if (this.playing) {
+            this.playing = false;
+            setTimeout(() => { if (!this.playing) Tone.Transport.pause(); }, 850);
+          }
+          if (this.hearthNoise.state !== 'started') this.hearthNoise.start();
+          if (this.windNoise.state !== 'started') this.windNoise.start();
+          this.cozyGain.gain.rampTo(0.92, 1.2);
+          this.nextBellAt = performance.now() + 26000 + Math.random() * 18000;
+          if (!this.cozyTimer) {
+            const scheduleCrackle = () => {
+              if (!this.cozyActive) { this.cozyTimer = null; return; }
+              if (!document.hidden && this.crackleSynth) {
+                if (Math.random() < 0.72) {
+                  this.crackleSynth.volume.value = -27 + Math.random() * 9;
+                  this.crackleSynth.triggerAttackRelease('64n', Tone.now());
+                  if (Math.random() < 0.32) {
+                    this.crackleSynth.triggerAttackRelease('64n', Tone.now() + 0.045 + Math.random() * 0.05);
+                  }
+                }
+                const nowMs = performance.now();
+                if (nowMs >= this.nextBellAt) {
+                  this.playDistantBell(Math.random() < 0.5 ? 'E3' : 'B2');
+                  this.nextBellAt = nowMs + 38000 + Math.random() * 22000;
+                }
+              }
+              this.cozyTimer = setTimeout(scheduleCrackle, 380 + Math.random() * 1450);
+            };
+            this.cozyTimer = setTimeout(scheduleCrackle, 600);
+          }
+        } else {
+          this.cozyGain.gain.rampTo(0.0, 0.9);
+          if (this.cozyTimer) { clearTimeout(this.cozyTimer); this.cozyTimer = null; }
+          setTimeout(() => {
+            if (!this.cozyActive) {
+              if (this.hearthNoise?.state === 'started') this.hearthNoise.stop();
+              if (this.windNoise?.state === 'started') this.windNoise.stop();
+            }
+          }, 950);
+          if (!this.userMuted && !this.playing) {
+            this.playing = true;
+            this.loop.start(0);
+            Tone.Transport.start();
+            this.masterGain.gain.rampTo(0.88, 0.9);
+          }
+        }
+        return this.cozyActive;
+      }
       getEnergy() {
         if (!this.ready || !this.playing || !this.analyser) return 0;
         const vals = this.analyser.getValue();
@@ -4656,8 +5077,13 @@
 
     document.addEventListener('visibilitychange', () => {
       if (!audio.ready || !audio.masterGain) return;
-      if (document.hidden && audio.playing) audio.masterGain.gain.rampTo(0.0, 0.4);
-      else if (!document.hidden && audio.playing) audio.masterGain.gain.rampTo(0.85, 0.8);
+      if (document.hidden) {
+        if (audio.playing) audio.masterGain.gain.rampTo(0.0, 0.4);
+        if (audio.cozyActive && audio.cozyGain) audio.cozyGain.gain.rampTo(0.0, 0.4);
+      } else {
+        if (audio.playing) audio.masterGain.gain.rampTo(0.85, 0.8);
+        if (audio.cozyActive && audio.cozyGain) audio.cozyGain.gain.rampTo(0.92, 0.8);
+      }
     });
 
     // === 12. Actions, Mic Blow Sensor, HUD & Director Drawer Bindings ===
@@ -4742,7 +5168,7 @@
       state.candleLit = !state.candleLit;
       if (!state.candleLit) {
         audio.playMiracle(true);
-        showToast('🕯 吹灭红烛许愿 — 袅袅青烟化作桌面旋转雪花光影');
+        showToast('🕯 吹灭红烛许愿 — 琉璃球化作星空投影灯，满室星雪旋转');
       } else {
         audio.playGiftChime();
         showToast('🕯 红烛已重新点燃');
@@ -4778,12 +5204,53 @@
       if (old) old.dispose();
     }
     let lastCountdownSec = -1;
+    function setPlaqueMode(mode) {
+      state.plaqueMode = mode;
+      state.countdownMode = (mode === 'countdown');
+      chkCountdown.checked = state.countdownMode;
+      document.querySelectorAll('[data-plaque]').forEach((b) => b.classList.toggle('active', b.dataset.plaque === mode));
+      lastCountdownSec = -1;
+      if (mode === 'custom') {
+        refreshPlaque(state.plaqueTitle, state.plaqueSub);
+      } else {
+        updateCountdownPlaque();
+      }
+    }
     function updateCountdownPlaque() {
-      if (!state.countdownMode) return;
+      const mode = state.countdownMode ? 'countdown' : state.plaqueMode;
+      if (mode === 'custom') return;
       const now = new Date();
       const sec = Math.floor(now.getTime()/1000);
       if (sec === lastCountdownSec) return;
       lastCountdownSec = sec;
+      if (mode === 'clock') {
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const ss = String(now.getSeconds()).padStart(2, '0');
+        const mon = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'][now.getMonth()];
+        const dd = String(now.getDate()).padStart(2, '0');
+        refreshPlaque(`${hh} : ${mm} : ${ss}`, `${mon} ${dd} · SILENT NIGHT`);
+        return;
+      }
+      if (mode === 'pomodoro') {
+        if (state.pomoRunning) {
+          if (state.pomoRemaining > 0) {
+            state.pomoRemaining -= 1;
+          } else {
+            state.pomoIsBreak = !state.pomoIsBreak;
+            state.pomoRemaining = (state.pomoIsBreak ? 5 : 25) * 60;
+            audio.playDistantBell(state.pomoIsBreak ? 'B3' : 'E3');
+            showToast(state.pomoIsBreak ? '🔔 25 分钟专注完成，享受 5 分钟暖茶小憩' : '🔔 休息结束，开始新一轮静夜专注');
+          }
+        }
+        const mm = String(Math.floor(state.pomoRemaining / 60)).padStart(2, '0');
+        const ss = String(state.pomoRemaining % 60).padStart(2, '0');
+        const sub = state.pomoIsBreak
+          ? (state.pomoRunning ? 'REST · WARM TEA' : 'REST · PAUSED')
+          : (state.pomoRunning ? 'FOCUS · DEEP NIGHT' : 'POMODORO · READY');
+        refreshPlaque(`${mm} : ${ss}`, sub);
+        return;
+      }
       let target = new Date(now.getFullYear(), 11, 25, 0, 0, 0);
       if (now.getMonth() === 11 && now.getDate() === 25) {
         refreshPlaque('MERRY CHRISTMAS', '圣诞节快乐 · JOYEUX NOËL');
@@ -4796,6 +5263,29 @@
       const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
       const s = String(diff % 60).padStart(2, '0');
       refreshPlaque('CHRISTMAS COUNTDOWN', `${d}天 ${h}时 ${m}分 ${s}秒`);
+    }
+
+    async function toggleCozyMode() {
+      state.cozyMode = !state.cozyMode;
+      await audio.setCozy(state.cozyMode);
+      const btnCozy = document.getElementById('btnCozy');
+      const btnCozyDrawer = document.getElementById('btnCozyDrawer');
+      const valCozyState = document.getElementById('valCozyState');
+      btnCozy.classList.toggle('active', state.cozyMode);
+      btnCozyDrawer.classList.toggle('active', state.cozyMode);
+      btnCozy.textContent = state.cozyMode ? '🌙 陪伴中' : '🌙 静夜陪伴';
+      btnCozyDrawer.textContent = state.cozyMode ? '🌙 退出静夜陪伴 (F)' : '🌙 开启静夜陪伴 (F)';
+      valCozyState.textContent = state.cozyMode ? '壁炉风雪夜' : '八音盒模式';
+      btnMusic.classList.toggle('active', audio.playing);
+      btnMusic.textContent = audio.playing ? '♪ 播放中' : '♪ 音乐';
+      if (state.cozyMode && state.plaqueMode === 'custom' && !state.countdownMode) {
+        setPlaqueMode('clock');
+      } else if (!state.cozyMode && state.plaqueMode === 'clock') {
+        setPlaqueMode('custom');
+      }
+      showToast(state.cozyMode
+        ? '🔥 静夜陪伴模式 — 壁炉噼啪、窗外风雪与铭牌时钟已就绪'
+        : '♪ 已切回圣诞八音盒模式');
     }
 
     function setShot(name) {
@@ -5058,6 +5548,10 @@
 
     btnMusic.addEventListener('click', async (e) => {
       e.stopPropagation();
+      if (state.cozyMode) {
+        await toggleCozyMode();
+        return;
+      }
       const playing = await audio.toggle();
       if (!audio.ready) return showToast('音乐加载失败，请检查网络后刷新页面');
       removeUnlock();
@@ -5071,7 +5565,7 @@
       for (const name of unlockEvents) window.removeEventListener(name, unlockAudio, true);
     }
     async function unlockAudio(event) {
-      if (audio.playing || audio.userMuted) return removeUnlock();
+      if (audio.playing || audio.userMuted || state.cozyMode) return removeUnlock();
       if (typeof Tone === 'undefined' || event?.target === btnMusic ||
           (event?.type === 'keydown' && event.key.toLowerCase() === 'm')) return;
       if (event && Tone.context.state === 'suspended') {
@@ -5252,6 +5746,32 @@
     document.getElementById('btnPostcard').addEventListener('click', exportChristmasPostcard);
     document.getElementById('btnBlowTrigger').addEventListener('click', triggerBlowWish);
     document.getElementById('btnMicSensor').addEventListener('click', (e) => toggleMicSensor(e.currentTarget));
+    document.getElementById('btnCozy').addEventListener('click', toggleCozyMode);
+    document.getElementById('btnCozyDrawer').addEventListener('click', toggleCozyMode);
+    document.querySelectorAll('[data-plaque]').forEach((btn) => {
+      btn.addEventListener('click', () => setPlaqueMode(btn.dataset.plaque));
+    });
+    const btnPomoToggle = document.getElementById('btnPomoToggle');
+    btnPomoToggle.addEventListener('click', () => {
+      if (state.plaqueMode !== 'pomodoro') setPlaqueMode('pomodoro');
+      state.pomoRunning = !state.pomoRunning;
+      btnPomoToggle.textContent = state.pomoRunning ? '⏸ 暂停专注' : '▶ 开始专注';
+      btnPomoToggle.classList.toggle('active', state.pomoRunning);
+      lastCountdownSec = -1;
+      updateCountdownPlaque();
+      showToast(state.pomoRunning ? '⏱ 25 分钟专注番茄钟已启动' : '⏱ 番茄钟已暂停');
+    });
+    document.getElementById('btnPomoReset').addEventListener('click', () => {
+      state.pomoRunning = false;
+      state.pomoIsBreak = false;
+      state.pomoRemaining = 25 * 60;
+      btnPomoToggle.textContent = '▶ 开始专注';
+      btnPomoToggle.classList.remove('active');
+      if (state.plaqueMode !== 'pomodoro') setPlaqueMode('pomodoro');
+      lastCountdownSec = -1;
+      updateCountdownPlaque();
+      showToast('↺ 番茄钟已重置为 25:00');
+    });
 
     window.addEventListener('keydown', async (e) => {
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
@@ -5287,6 +5807,7 @@
         btnDirector.classList.toggle('active', drawer.classList.contains('open'));
       }
       else if (e.key === 'b' || e.key === 'B') triggerBlowWish();
+      else if (e.key === 'f' || e.key === 'F') toggleCozyMode();
       else if (e.key === 'g' || e.key === 'G') triggerGiftAirdrop();
       else if (e.key === 's' || e.key === 'S') triggerShakeSnowglobe();
       else if (e.key === 'w' || e.key === 'W') triggerWindKey();
@@ -5390,11 +5911,19 @@
       // Live Christmas Countdown plaque update (1Hz when enabled)
       updateCountdownPlaque();
 
-      // Candle Lit vs Blown-Out Wish Mode (smoke + rotating desktop snowflake projection!)
+      // Candle Lit vs Blown-Out Wish Mode (smoke + rotating desktop snowflake & full-room constellation lantern projection!)
       const wishTarget = state.candleLit ? 0.0 : 1.0;
-      state.wishProjection += (wishTarget - state.wishProjection) * Math.min(1, dt * 2.2);
+      state.wishProjection += (wishTarget - state.wishProjection) * Math.min(1, dt * 1.85);
       deskSnowProjMat.uniforms.uTime.value = state.simTime;
       deskSnowProjMat.uniforms.uIntensity.value = state.wishProjection;
+      roomStarProj.visible = state.wishProjection > 0.006;
+      if (roomStarProj.visible) {
+        roomStarProjMat.uniforms.uTime.value = state.simTime;
+        roomStarProjMat.uniforms.uIntensity.value = state.wishProjection;
+        roomStarProjMat.uniforms.uSpin.value = turntableGroup.rotation.y * 0.72;
+        const projScale = 0.26 + 0.74 * Math.pow(state.wishProjection, 0.65);
+        roomStarProj.scale.setScalar(projScale);
+      }
       if (window.__candleRefs) {
         window.__waxDrip.emissiveIntensity=state.candleLit ? .56 : .04;
         if (window.__candlePool) window.__candlePool.emissiveIntensity = state.candleLit ? 0.65 : 0.02;
@@ -5413,7 +5942,7 @@
 
       // Animate 3D tree star, candle light flicker, and shaders
       const t = state.simTime;
-      updateTown(t);
+      updateTown(t, dt);
       swayOrnaments(t,state.shakeEnergy);
       starGroup.quaternion.copy(treeGroup.getWorldQuaternion(starParentQ).invert()).multiply(camera.quaternion);
       starGroup.rotateY(Math.sin(t * 1.4) * 0.35);
