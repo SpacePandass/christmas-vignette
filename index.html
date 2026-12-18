@@ -45,6 +45,8 @@
       z-index: 10;
       transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
     }
+    body.immersive-idle #stage { cursor: none; }
+    body.immersive-idle :is(.hud-layer, .toast, .wish-card),
     body.hud-hidden .toast,
     body.hud-hidden .wish-card,
     body.hud-hidden .hud-layer,
@@ -52,6 +54,7 @@
       opacity: 0;
       pointer-events: none !important;
     }
+    body.immersive-idle .hud-interactive,
     body.hud-hidden .hud-interactive {
       pointer-events: none !important;
     }
@@ -103,6 +106,9 @@
       top: clamp(22px, 4vh, 42px);
       right: clamp(20px, 3vw, 42px);
       display: flex;
+      flex-wrap: wrap;
+      max-width: 39vw;
+      justify-content: flex-end;
       align-items: center;
       gap: 8px;
       pointer-events: auto;
@@ -135,6 +141,30 @@
       color: #161006;
       background: linear-gradient(135deg, #f8d07c, #dfa343);
       box-shadow: 0 0 18px rgba(246, 196, 101, 0.34);
+    }
+
+    .display-tools {
+      display: inline-flex;
+      flex: none;
+      align-self: stretch;
+    }
+    .display-tools .pill-btn { padding-inline: 12px; white-space: nowrap; }
+    .display-tools .pill-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; z-index: 1; }
+    #btn2K {
+      border-radius: 999px 0 0 999px;
+      font: 600 12px "Cinzel", Georgia, serif;
+      letter-spacing: .06em;
+    }
+    #btnFullscreen { border-radius: 0 999px 999px 0; border-left: 0; }
+    #btnFullscreen svg { width: 14px; height: 14px; }
+    @media (min-width: 841px) {
+      .top-actions .pill-btn { padding-inline: clamp(8px, .55vw, 13px); }
+    }
+    @media (max-width: 380px) {
+      .top-actions .pill-btn { padding-inline: 7px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .hud-layer, .display-tools .pill-btn { transition: none; }
     }
 
     /* Bottom Bar */
@@ -403,12 +433,14 @@
       .title-quote { display: none; }
       .top-actions {
         top: 86px;
+        justify-content: flex-start;
         left: 16px;
         right: 16px;
         flex-wrap: wrap;
         gap: 6px;
       }
       .pill-btn { padding: 5px 10px; font-size: 11px; }
+      .display-tools .pill-btn { padding-inline: 9px; }
       .bottom-bar {
         left: 16px;
         right: 16px;
@@ -464,6 +496,15 @@
       <button class="pill-btn" id="btnShake" title="摇一摇雪景球暴雪 (S)">❄ 摇一摇</button>
       <button class="pill-btn" id="btnMusic" title="圣诞八音盒配乐 (M)">♪ 音乐</button>
       <button class="pill-btn" id="btnDirector" title="导演调参台 (D)">⚙ 导演台</button>
+      <div class="display-tools" role="group" aria-label="显示设置">
+        <button class="pill-btn" id="btn2K" aria-label="2K 高清渲染" aria-pressed="false" title="开启 2K 渲染 · 16:9 下为 2560 × 1440">2K</button>
+        <button class="pill-btn" id="btnFullscreen" title="全屏观赏 · 闲置时自动隐藏界面">
+          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 6V2H6 M10 2H14V6 M14 10V14H10 M6 14H2V10"/>
+          </svg>
+          <span>全屏</span>
+        </button>
+      </div>
     </div>
 
     <div class="bottom-bar">
@@ -773,10 +814,16 @@
     const limitFrames = document.getElementById('chkEco');
     const gl = renderer.getContext();
     const maxSurface = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
-    const pixelRatio = () => Math.min(devicePixelRatio || 1, maxSurface/Math.max(innerWidth,innerHeight));
+    // 2K is opt-in supersampling. Keep the viewport aspect and never downsample a higher-DPI screen.
+    let render2K = false;
+    function pixelRatio() {
+      const longest = Math.max(1, innerWidth, innerHeight);
+      const native = devicePixelRatio || 1;
+      const target = render2K ? Math.max(native, 2560 / longest) : native;
+      return Math.min(target, maxSurface / longest);
+    }
     const pointScale = {value:pixelRatio()};
-    renderer.setPixelRatio(pointScale.value);
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, pointScale.value);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.98;
@@ -800,12 +847,13 @@
     controls.enableDamping = true;
     controls.dampingFactor = 0.055;
     controls.enablePan = false;
-    controls.minDistance = 2.6;
+    const normalMinDistance = 2.6, snowMinDistance = .68;
+    controls.minDistance = normalMinDistance;
     controls.maxDistance = 14;
     controls.minPolarAngle = 0.35;
     controls.maxPolarAngle = Math.PI * 0.495;
 
-    // 3 Smooth 3D Camera Bookmarks (with responsive portrait framing)
+    // Five camera bookmarks with responsive portrait framing.
     function getShots() {
       if (isPortrait()) {
         return {
@@ -829,32 +877,82 @@
       constructor(cam, ctrl) {
         this.camera = cam;
         this.controls = ctrl;
-        this.targetPos = cam.position.clone();
-        this.targetLook = ctrl.target.clone();
+        this.fromLook = new THREE.Vector3();
+        this.toLook = new THREE.Vector3();
+        this.fromOrbit = new THREE.Spherical();
+        this.toOrbit = new THREE.Spherical();
+        this.lookVelocity = new THREE.Vector3();
+        this.orbitVelocity = new THREE.Vector3(); // yaw, pitch, log radius per second
+        this.orbitDelta = new THREE.Vector3();
+        this.coast = .4;
         this.transitioning = false;
         ctrl.addEventListener('start', () => { this.transitioning = false; });
       }
       jump(pos, look) {
         this.camera.position.set(...pos);
         this.controls.target.set(...look);
-        this.targetPos.set(...pos);
-        this.targetLook.set(...look);
         this.controls.update();
         this.transitioning = false;
       }
       goto(pos, look) {
-        this.targetPos.set(...pos);
-        this.targetLook.set(...look);
+        const {camera, controls, fromLook, toLook, fromOrbit, toOrbit} = this;
+        const redirect = this.transitioning;
+        if (redirect && this.destination.every((v, i) => v === pos[i]) && toLook.equals(new THREE.Vector3(...look))) return;
+        this.destination = pos;
+        if (redirect) {
+          // Differentiate the current path, including any momentum from earlier clicks.
+          const q = this.elapsed / this.duration;
+          const slope = 30 * q * q * (1 - q) ** 2 / this.duration;
+          const remaining = Math.exp(-this.elapsed / this.coast);
+          const carrySlope = remaining * (1 - THREE.MathUtils.smootherstep(q, 0, 1))
+            - this.coast * (1 - remaining) * slope;
+          this.lookVelocity.multiplyScalar(carrySlope).addScaledVector(toLook.clone().sub(fromLook), slope);
+          this.orbitVelocity.multiplyScalar(carrySlope).addScaledVector(this.orbitDelta, slope);
+        } else {
+          this.lookVelocity.setScalar(0);
+          this.orbitVelocity.setScalar(0);
+        }
+        const start = camera.position.clone();
+        fromLook.copy(controls.target);
+        toLook.set(...look);
+        fromOrbit.setFromVector3(start.clone().sub(fromLook));
+        toOrbit.setFromVector3(new THREE.Vector3(...pos).sub(toLook));
+
+        // Flush any remaining drag inertia without showing the displaced pose.
+        if (!redirect && controls.enableDamping) {
+          controls.enableDamping = false;
+          controls.update();
+          controls.enableDamping = true;
+          camera.position.copy(start);
+          controls.target.copy(fromLook);
+          camera.lookAt(fromLook);
+        }
+
+        // Follow the shorter arc even when returning from behind the globe.
+        const yaw = toOrbit.theta - fromOrbit.theta;
+        const turn = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+        const zoom = Math.log(toOrbit.radius / fromOrbit.radius);
+        this.orbitDelta.set(turn, toOrbit.phi - fromOrbit.phi, zoom);
+        const travel = Math.abs(zoom) + .6 * Math.abs(turn) + .3 * fromLook.distanceTo(toLook);
+        this.duration = Math.min(4.2, 2.25 + .65 * travel);
+        this.elapsed = 0;
         this.transitioning = true;
       }
       update(dt) {
         if (!this.transitioning) return;
-        const k = Math.min(1, dt * 3.8);
-        this.camera.position.lerp(this.targetPos, k);
-        this.controls.target.lerp(this.targetLook, k);
-        if (this.camera.position.distanceTo(this.targetPos) < 0.015) {
-          this.transitioning = false;
-        }
+        this.elapsed += dt;
+        const u = THREE.MathUtils.smootherstep(this.elapsed, 0, this.duration);
+        // The old velocity fades as the new arc takes over, reaching zero at the endpoint.
+        const carry = this.coast * (1 - Math.exp(-this.elapsed / this.coast)) * (1 - u);
+        const {fromOrbit, orbitDelta, orbitVelocity, controls} = this;
+        controls.target.lerpVectors(this.fromLook, this.toLook, u).addScaledVector(this.lookVelocity, carry);
+        // Interpolate magnification proportionally so close-ups ease in gently.
+        this.camera.position.setFromSphericalCoords(
+          fromOrbit.radius * Math.exp(orbitDelta.z * u + orbitVelocity.z * carry),
+          fromOrbit.phi + orbitDelta.y * u + orbitVelocity.y * carry,
+          fromOrbit.theta + orbitDelta.x * u + orbitVelocity.x * carry
+        ).add(controls.target);
+        if (this.elapsed >= this.duration) this.transitioning = false;
       }
     }
 
@@ -877,8 +975,7 @@
     composer.setSize(canvas.width, canvas.height);
     function resizeView() {
       pointScale.value = pixelRatio();
-      renderer.setPixelRatio(pointScale.value);
-      renderer.setSize(innerWidth, innerHeight);
+      renderer.setDrawingBufferSize(innerWidth, innerHeight, pointScale.value);
       composer.setSize(canvas.width,canvas.height);
     }
     composer.addPass(new RenderPass(scene, camera));
@@ -2730,6 +2827,107 @@
     const chimneys=[],clockHands=[];
     const villageTime={value:0};
     const friends={};
+    // A little porcelain snow bunny. Model in millimetres, one mesh per moving joint.
+    function buildSnowBunny() {
+      const joint = (parent,x=0,y=0,z=0) => {
+        const node=new THREE.Group();
+        node.position.set(x,y,z);
+        parent.add(node);
+        return node;
+      };
+      const root=joint(turntableGroup);
+      root.rotation.y=-.36;
+      const body=joint(root);
+      body.scale.setScalar(.001);
+      const head=joint(body,0,153,13);
+      const eyes=joint(head,0,-4,0), nose=joint(head,0,-12,73);
+      const tail=joint(body,0,55,-65);
+      const limbs=[], pieces=new Map();
+      const ivory=0xfff8ea, white=0xfffdf6, rose=0xff8290, cocoa=0x341b26;
+      const glaze=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.71,envMapIntensity:.65});
+      const glass=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.23,envMapIntensity:.42});
+      // Sculpt and tint the surface before batching so the blush and ear lining follow the curves.
+      function paint(parent,g,tint,sculpt) {
+        const p=g.attributes.position, colors=new THREE.BufferAttribute(new Float32Array(p.count*3),3);
+        const base=new THREE.Color(tint), color=new THREE.Color(), v=new THREE.Vector3();
+        for(let i=0;i<p.count;i++){
+          v.fromBufferAttribute(p,i);
+          color.copy(base);
+          if(sculpt)sculpt(v,color);
+          p.setXYZ(i,v.x,v.y,v.z);
+          colors.setXYZ(i,color.r,color.g,color.b);
+        }
+        if(sculpt)g.computeVertexNormals();
+        g.setAttribute('color',colors);
+        if(!pieces.has(parent))pieces.set(parent,[]);
+        pieces.get(parent).push(g);
+        return g;
+      }
+      function oval(parent,tint,x,y,z,rx,ry,rz,tilt=0) {
+        return paint(parent,new THREE.SphereGeometry(1,18,12),tint)
+          .scale(rx,ry,rz).rotateZ(tilt).translate(x,y,z);
+      }
+      const pink=new THREE.Color(rose);
+      paint(head,new THREE.SphereGeometry(1,56,36),ivory,(v,col)=>{
+        const blush=((Math.abs(v.x)-.61)/.21)**2+((v.y+.23)/.135)**2;
+        if(v.z>0)col.lerp(pink,.92*Math.exp(-blush));
+        v.x*=82*(1-.12*v.y);
+        v.y*=68;
+        v.z*=69;
+      });
+      oval(body,ivory,0,59,-3,64,67,63);
+      oval(body,white,0,54,29,49,52,37);
+      oval(tail,white,0,0,-6,33,33,33);
+
+      // A rolled spruce collar, knotted end and little brass bell.
+      paint(body,new THREE.TorusGeometry(54,12,10,36),0x12776b)
+        .rotateX(Math.PI/2).scale(1,1.15,1.03).translate(0,102,0);
+      oval(body,0x108877,46,78,39,14,34,9,.42);
+      oval(body,0xffb62e,0,86,67,12,12,11);
+      oval(body,0x683614,0,82,77,2.6,3,1.6);
+      oval(body,white,-4,90,77,2.3,2.3,1.4);
+      for(const side of [-1,1]){
+        const ear=joint(head,side*33,45,-8);
+        // One tip curls outward; rotate each cross-section with its centreline.
+        paint(ear,new THREE.SphereGeometry(1,32,24),ivory,(v,col)=>{
+          const h=(v.y+1)*.5;
+          const rim=(v.x/.62)**2+((h-.51)/.387)**2;
+          if(v.z>0)col.lerp(pink,1-THREE.MathUtils.smoothstep(rim,.63,1.08));
+          const bend=side===1 ? 1.45 : .25;
+          const a=bend*h*h, width=v.x*(22+4*h);
+          v.x=width*Math.cos(a)+side*117*bend*h**3/3;
+          v.y=117*(h-bend*bend*h**5/10)-side*width*Math.sin(a);
+          v.z*=18;
+        });
+        const arm=joint(body,side*47,83,32);
+        oval(arm,white,0,-18,7,17,31,17);
+        oval(arm,0xffa49f,0,-31,21,7.5,7,3);
+        for(const toe of [-1,0,1])oval(arm,0xffa49f,toe*6,-41+Math.abs(toe)*2,17,2.7,3.2,2.5);
+        const foot=joint(body,side*36,20,29);
+        oval(foot,ivory,0,0,10,30,25,43);
+        oval(foot,0xffb9b0,0,0,51,13,10,3);
+        limbs.push({side,ear,arm,foot});
+
+        // Bead eyes, paired catchlights and a tiny W-shaped smile.
+        oval(eyes,0x281622,side*32,0,62,11,13.5,8.5);
+        oval(eyes,0xfffffc,side*32-3,4.5,69.4,3.6,3.8,2);
+        oval(eyes,0xffdbad,side*32+4,-4,69.4,1.7,1.7,1.2);
+        oval(head,white,side*10,-18,63,16,12,9);
+        const smile=new THREE.QuadraticBezierCurve3(
+          new THREE.Vector3(0,-16,73),new THREE.Vector3(side*7,-27,73),new THREE.Vector3(side*14,-18,72));
+        paint(head,new THREE.TubeGeometry(smile,10,1.45,6,false),cocoa);
+      }
+      oval(nose,0xc35a60,0,0,0,6.7,4.9,4.2);
+      oval(nose,0xffc9ba,-2,1.5,3.7,1.8,1.1,.7);
+      for(const [parent,parts] of pieces) {
+        parent.add(new THREE.Mesh(parts.length===1?parts[0]:mergeGeometries(parts),parent===eyes?glass:glaze));
+      }
+      friends.rabbit=root;
+      friends.rabbitHead=head;
+      friends.bunny={eyes,nose,tail,limbs};
+    }
+
+
     function buildAlpineScene() {
       const wood = new THREE.MeshStandardMaterial({roughness:0.85,envMapIntensity:0.45});
       const cube = new THREE.BoxGeometry();
@@ -2959,42 +3157,7 @@
       }
       friends.snowman=snowmanGroup;
 
-      // Living Snow Hare (independent body + articulated head that gazes up at the passing Santa sleigh!)
-      const rabbitGroup = new THREE.Group();
-      rabbitGroup.position.set(.678, snowHeight(.678, .74), .74);
-      rabbitGroup.rotation.y = -.64;
-      turntableGroup.add(rabbitGroup);
-      const rabbitHead = new THREE.Group();
-      rabbitHead.position.set(0, .112, .012);
-      rabbitGroup.add(rabbitHead);
-      {
-        const rPut = (parent, shape, color, x, y, z, w, h, d, rz = 0) => {
-          const m = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color, roughness: .78, metalness: .02 }));
-          m.position.set(x, y, z);
-          m.rotation.z = rz;
-          m.scale.set(w, h, d);
-          parent.add(m);
-        };
-        rPut(rabbitGroup, orb, snow, 0, .057, 0, .109, .147, .127);
-        for (const s of [-1, 1]) rPut(rabbitGroup, lump, snow, s * .034, .023, .047, .053, .044, .079);
-        rPut(rabbitGroup, lump, snow, 0, .048, -.067, .068, .068, .069);
-
-        rPut(rabbitHead, orb, snow, 0, .026, .008, .112, .102, .105);
-        for (const s of [-1, 1]) {
-          rPut(rabbitHead, orb, snow, s * .026, .094, .006, .038, .113, .036, -s * .17);
-          rPut(rabbitHead, lump, 0xf1a39b, s * .026, .097, .020, .02, .084, .012, -s * .17);
-          rPut(rabbitHead, lump, coal, s * .028, .032, .054, .012, .014, .012);
-        }
-        for(const side of [-1,1]){
-          rPut(rabbitHead,lump,0xffaca8,side*.034,.02,.043,.015,.008,.009);
-          rPut(rabbitHead,orb,0xffffff,side*.028-.002,.034,.059,.004,.004,.004);
-          rPut(rabbitGroup,orb,snow,side*.044,.077,.042,.028,.055,.034,side*.38);
-        }
-        rPut(rabbitHead, lump, 0xba6366, 0, .019, .062, .014, .01, .009);
-        batchRigid(rabbitHead);
-      }
-      friends.rabbit=rabbitGroup;
-      friends.rabbitHead=rabbitHead;
+      buildSnowBunny();
 
       // Cozy passing silhouette inside the left foreground cabin's warm window
       const cabinSilMat = new THREE.ShaderMaterial({
@@ -3302,7 +3465,7 @@
       const now=state.simTime;
       antics.wiggle=now;
       if(now-antics.hopStart>=9){
-        antics.hopStart=now;
+        antics.hopStart=now+1.14;
         antics.landed=0;
         antics.nextHop=now+17;
       }
@@ -3367,56 +3530,89 @@
         gl_FragColor=vec4(.03,.051,.115,.46*(1.-smoothstep(.01,1.,length(st))));}`
     }));
     turntableGroup.add(bunnyShade);
-    const hopPath=[[.645,.78],[.608,.93],[.497,1.061],[.35,1.088],[.206,1.032],[.059,1.009]];
+    const hopPath=[[.674,.78],[.643,.945],[.523,1.071],[.366,1.105],[.214,1.047],[.072,.994]];
     const hopTime=.56;
+    function pulse(v,centre,width){
+      return 1-THREE.MathUtils.smoothstep(Math.abs(v-centre),0,width);
+    }
     function hopRabbit(t,dt){
       if(t>=antics.nextHop)callRabbit();
       const elapsed=t-antics.hopStart, back=elapsed>=5.9;
-      const progress=Math.min(5,(back?elapsed-5.9:elapsed)/hopTime);
+      const progress=THREE.MathUtils.clamp((back?elapsed-5.9:elapsed)/hopTime,0,5);
       const index=Math.min(4,Math.floor(progress)), u=progress-index;
       const from=hopPath[back?5-index:index],to=hopPath[back?4-index:index+1];
-      const mix=THREE.MathUtils.smoothstep(u,.065,.91);
-      const x=THREE.MathUtils.lerp(from[0],to[0],mix),z=THREE.MathUtils.lerp(from[1],to[1],mix);
-      const rg=friends.rabbit;
-      const arc=Math.max(0,Math.sin(Math.PI*(u-.08)/.84));
+      const smooth=THREE.MathUtils.smoothstep;
+      const flight=THREE.MathUtils.clamp((u-.17)/.67,0,1);
+      const arc=4*flight*(1-flight);
+      const blend=.65*flight+.35*smooth(flight,0,1);
+      const x=THREE.MathUtils.lerp(from[0],to[0],blend),z=THREE.MathUtils.lerp(from[1],to[1],blend);
       const angle=Math.atan2(to[0]-from[0],to[1]-from[1]);
-      const target=progress<5?angle:back?-.79:-1.49;
-      rg.rotation.y+=Math.atan2(Math.sin(target-rg.rotation.y),Math.cos(target-rg.rotation.y))*(1-Math.exp(-dt*13));
-      rg.position.set(x,snowHeight(x,z)+.003+.085*arc,z);
-      rg.scale.y+=.11*arc-.09*Math.sin(Math.PI*u)**8*(1-arc);
-      rg.rotation.x=-.22*arc*Math.cos(Math.PI*u);
-      const wiggle=Math.min(1,(t-antics.wiggle)/1.14);
-      rg.rotation.z=Math.sin(wiggle*Math.PI*5)*.17*(1-wiggle);
+      const jumping=elapsed>=0 && progress<5;
+      const visit=!back && progress===5;
+      const reach=visit?Math.sin(Math.PI*(elapsed-2.8)/3.1)**2:0;
+      const bump=smooth(1-Math.abs(elapsed-4.24)/.36,0,1);
+      const rg=friends.rabbit, head=friends.rabbitHead;
+      const {eyes,nose,limbs,tail}=friends.bunny;
+      const target=jumping?angle:visit?-.3-1.55*reach:-.36;
+      const turn=target-rg.rotation.y;
+      rg.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*(1-Math.exp(-dt*10));
       const landed=Math.floor(progress)+(back?5:0);
       if(landed>antics.landed && elapsed<9){
         antics.landed=landed;
         stamp(x,z,angle,t);
         audio.crunch();
-        if(landed===5){
-          if(t-antics.start>2.1)greetSnowman(2);
-          antics.wiggle=t;
-        }
+        if(landed===5 && t-antics.start>2.1)greetSnowman(2);
       }
-      if(!back && progress===5){
-        // Nudge the mitten, then look up at the snowman.
-        const reach=Math.sin(Math.PI*(elapsed-2.8)/3.1);
-        rg.position.x-=.046*reach;
-        rg.rotation.y+=.022*reach;
-        // A second, cheeky hop bumps the mitten.
-        const bump=Math.max(0,1-Math.abs(elapsed-4.24)/.36);
-        rg.position.y+=.051*THREE.MathUtils.smoothstep(bump,0,1);
-        rg.position.x-=.018*bump;
-        friends.hands[1].rotation.z+=bump*.84;
-        rg.scale.y+=.17*reach;
-        friends.rabbitHead.rotation.x=-.61*reach;
-        friends.rabbitHead.rotation.y=0;
+
+      // Crouch, spring up, tuck the feet, then let the ears catch up on landing.
+      const squash=jumping ? .13*pulse(u,.105,.105)+.14*pulse(u,.91,.09) : 0;
+      const lift=arc*(index%2?.079:.102)+.052*bump;
+      const px=x-.026*reach-.012*bump;
+      rg.position.set(px,snowHeight(px,z)+.003+lift,z);
+      rg.scale.set(1+.38*squash,1+.014*Math.sin(3.1*t)+.054*arc-squash+.085*reach,1+.35*squash);
+      rg.rotation.x=-.21*arc*(1-2*flight)-.08*reach;
+      friends.hands[1].rotation.z+=bump*.84;
+
+      // A call gets an immediate head tilt and two little paw waves, even mid-trip.
+      const since=t-antics.wiggle;
+      const hello=smooth(since,0,.22)*(1-smooth(since,.75,1.14));
+      const wave=hello*(.5+.5*Math.cos((since-.26)*Math.PI*5));
+      const tilt=.19*Math.sin(t*1.74)*(.5+.5*Math.sin(t*.81))+.29*hello;
+      rg.rotation.z=.052*Math.sin(5.7*t)*arc-.064*wave;
+      const sniff=Math.max(0,Math.cos(3.4*t))**4*Math.sin(24*t);
+      nose.position.y=-12+1.65*sniff;
+      const blink=Math.max(pulse(t%4.32,1.6,.106),pulse(t%6.71,3.2,.12),bump);
+      eyes.scale.y=1-.93*blink;
+      tail.position.y=55+5*Math.sin(5*t)+9*arc+4*hello*Math.sin(28*t);
+      // Track the sleigh in turntable space. Look at the mitten during the greeting.
+      const sp=flyingSanta.getSleighPos(), c=Math.cos(-turntableGroup.rotation.y),s=Math.sin(-turntableGroup.rotation.y);
+      const dx=sp.x*c+sp.z*s-px,dz=-sp.x*s+sp.z*c-z;
+      const look=Math.atan2(dx,dz)-rg.rotation.y;
+      const yaw=Math.atan2(Math.sin(look),Math.cos(look));
+      const interest=(1-smooth(Math.hypot(dx,dz),.45,1.28))*(1-reach)*(1-hello)*(jumping ? .1 : 1);
+      const k=1-Math.exp(-dt*6);
+      head.rotation.x+=(-.11-.34*interest-.29*reach+.04*sniff+.105*Math.sin(since*12)*hello-head.rotation.x)*k;
+      head.rotation.y+=(interest*THREE.MathUtils.clamp(yaw,-.57,.57)+.065*Math.sin(t*1.6)-head.rotation.y)*k;
+      head.rotation.z+=(tilt+.1*arc*Math.cos(Math.PI*index)-head.rotation.z)*k;
+      for(const {side,ear,arm,foot} of limbs){
+        const flick=pulse((t+side*.14)%3.7,1.1,.24)*Math.sin(23*t+side);
+        ear.rotation.z=-side*(.22+.06*Math.sin(3*t+side)+.23*flick+.26*arc-.13*hello);
+        ear.rotation.x=-.09+.09*Math.sin(3*t+side)-.47*arc+1.74*squash+.21*wave;
+        const raise=side===1?hello:0;
+        arm.position.set(side*(47+9*raise),83+9*raise,32+18*raise);
+        const swing=side===1 ? 2.02*raise+.89*wave : 0;
+        arm.rotation.set(-.62-.4*arc-.75*reach+.52*raise,0,
+          side*(-.4+.12*sniff+.56*arc+.31*reach+swing),'ZXY');
+        foot.rotation.x=arc*(.92-1.52*flight);
+        foot.position.y=20+12*arc;
       }
-      const px=rg.position.x;
       bunnyShade.position.set(px,snowHeight(px,z)+.004,z);
+      bunnyShade.scale.setScalar(1-.27*lift/.102);
       bunnyShade.rotation.set(-Math.PI/2-Math.atan((snowHeight(px,z+.02)-snowHeight(px,z-.02))*25),
         0,Math.atan((snowHeight(px+.02,z)-snowHeight(px-.02,z))*25),'ZXY');
       drawTracks(t);
     }
+
     function animateFriend(t){
       if(t>=antics.next)greetSnowman();
       const sm=friends.snowman;
@@ -3440,7 +3636,6 @@
       for(const {mesh,height} of friends.eyes)mesh.scale.y=height*blink;
     }
     const hatPosition=new THREE.Vector3();
-    const _sleighLocal = new THREE.Vector3();
     function updateTown(t, dt = 0.016){
       villageTime.value=sparkleTime.value=t;
       // 1. Snowman micro-story: every 7s a big snowflake lands on his hat -> playful shake!
@@ -3506,29 +3701,6 @@
           puffGeo.attributes.position.needsUpdate = true;
           puffGeo.attributes.aLife.needsUpdate = true;
         }
-      }
-
-      // 2. Rabbit micro-story: gazes up & turns head to follow the flying Santa sleigh when nearby!
-      const rg = friends.rabbit;
-      const rh = friends.rabbitHead;
-      if (rg && rh && typeof flyingSanta !== 'undefined' && flyingSanta.getSleighPos) {
-        const sp = flyingSanta.getSleighPos();
-        // Convert sleigh position (in heroGroup space) into turntableGroup local space
-        const c = Math.cos(-turntableGroup.rotation.y), s = Math.sin(-turntableGroup.rotation.y);
-        _sleighLocal.set(sp.x * c + sp.z * s, sp.y, -sp.x * s + sp.z * c);
-        const dx = _sleighLocal.x - rg.position.x;
-        const dy = _sleighLocal.y - (rg.position.y + 0.14);
-        const dz = _sleighLocal.z - rg.position.z;
-        const dist = Math.hypot(dx, dy, dz);
-        const interested = Math.max(0, 1.0 - Math.max(0, dist - 1.05) / 0.85);
-        const desiredYaw = Math.atan2(dx, dz) - rg.rotation.y;
-        const clampedYaw = THREE.MathUtils.clamp(Math.atan2(Math.sin(desiredYaw), Math.cos(desiredYaw)), -0.78, 0.78);
-        const targetPitch = -interested * 0.46 + Math.sin(t * 2.2) * 0.03;
-        const targetYaw = interested * clampedYaw + Math.sin(t * 0.9) * 0.04;
-        const k = Math.min(1, dt * 4.5);
-        rh.rotation.x += (targetPitch - rh.rotation.x) * k;
-        rh.rotation.y += (targetYaw - rh.rotation.y) * k;
-        rg.scale.y = 1.0 + 0.025 * Math.sin(t * 2.6);
       }
 
       hopRabbit(t,dt);
@@ -4231,7 +4403,7 @@
         }
       }
 
-      return { update, dropGift, hitMesh: sleighHit, getSleighPos: () => orbitPivot.position };
+      return { update, dropGift, hitMesh: sleighHit, getSleighPos: () => ensemble.position };
     }
     const flyingSanta = createFlyingSantaSleigh();
 
@@ -5504,7 +5676,7 @@
       const u=b/40, p=u*u*(3-2*u);
       film.look.getPoint(p,controls.target);
       const v=film.travel.getPoint(p,film.sample);
-      camera.position.setFromSphericalCoords(Math.max(2.6,v.z),v.y,v.x).add(controls.target);
+      camera.position.setFromSphericalCoords(Math.max(snowMinDistance,v.z),v.y,v.x).add(controls.target);
       if(last<12&&b>=12){christmasTrain.triggerWhistle();if(audio.playing)audio.playTrainWhistle();}
       if(last<20&&b>=20){
         state.climaxTarget=1;
@@ -5659,10 +5831,14 @@
         : '♪ 已切回圣诞八音盒模式');
     }
 
+    let snowTurn = null, tableSpeed = 0;
     function focusSnow(active) {
+      if (state.playSnow === active) return;
+      const angle = turntableGroup.rotation.y;
+      snowTurn = {angle, offset: Math.atan2(Math.sin(angle), Math.cos(angle)), speed: tableSpeed, elapsed: 0};
       state.playSnow=active;
       document.body.classList.toggle('play-snow',active);
-      controls.minDistance=active ? .68 : 2.6;
+      if (active) controls.minDistance = snowMinDistance;
     }
     function setShot(name) {
       finishFilm();
@@ -5842,6 +6018,8 @@
     const raycaster = new THREE.Raycaster();
     let downPt = null;
     canvas.addEventListener('pointerdown', e => {
+      // The first tap on a clean fullscreen view only wakes the controls.
+      if (document.body.classList.contains('immersive-idle')) { downPt = null; return; }
       downPt = e.isPrimary && e.button === 0 ? {x:e.clientX,y:e.clientY,id:e.pointerId} : null;
     });
     canvas.addEventListener('pointermove', e => {
@@ -5919,6 +6097,62 @@
       drawer.inert = hidden || !drawer.classList.contains('open');
     }
     syncFocus();
+    const btn2K = document.getElementById('btn2K');
+    const enable2KTitle = btn2K.title;
+    const btnFullscreen = document.getElementById('btnFullscreen');
+    btn2K.addEventListener('click', () => {
+      if (!render2K && maxSurface < 2560) return showToast('当前设备不支持 2K 渲染');
+      render2K = !render2K;
+      if (pointScale.value !== pixelRatio()) resizeView();
+      btn2K.classList.toggle('active', render2K);
+      btn2K.setAttribute('aria-pressed', String(render2K));
+      btn2K.title = render2K ? '关闭 2K，恢复原生分辨率' : enable2KTitle;
+      const mode = !render2K ? '原生渲染' : Math.max(canvas.width, canvas.height) > 2560 ? '保留更高原生分辨率' : '2K 渲染';
+      showToast(`${mode} · ${canvas.width} × ${canvas.height}`);
+    });
+
+    // Fullscreen the document so the HUD, camera controls and drawer stay usable.
+    const root = document.documentElement;
+    const isFullscreen = () => (document.fullscreenElement || document.webkitFullscreenElement) === root;
+    const enterFullscreen = root.requestFullscreen || root.webkitRequestFullscreen;
+    const leaveFullscreen = document.exitFullscreen || document.webkitExitFullscreen;
+    let idleTimer;
+    function wakeControls() {
+      clearTimeout(idleTimer);
+      document.body.classList.remove('immersive-idle');
+      if (!isFullscreen()) return;
+      idleTimer = setTimeout(() => {
+        if (!drawer.classList.contains('open') && !document.querySelector('.hud-layer :focus-visible')) {
+          if (document.activeElement.closest('.hud-layer')) document.activeElement.blur();
+          document.body.classList.add('immersive-idle');
+        }
+      }, 3000);
+    }
+    function syncFullscreen() {
+      const active = isFullscreen();
+      btnFullscreen.classList.toggle('active', active);
+      btnFullscreen.querySelector('span').textContent = active ? '退出全屏' : '全屏';
+      btnFullscreen.title = active ? '退出全屏 (Esc)' : '全屏观赏 · 闲置时自动隐藏界面';
+      btnFullscreen.querySelector('path').setAttribute('d', active
+        ? 'M2 6H6V2 M10 2V6H14 M14 10H10V14 M6 14V10H2'
+        : 'M2 6V2H6 M10 2H14V6 M14 10V14H10 M6 14H2V10');
+      for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown']) {
+        if (active) window.addEventListener(type, wakeControls, {passive:true});
+        else window.removeEventListener(type, wakeControls);
+      }
+      wakeControls();
+    }
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    btnFullscreen.addEventListener('click', async () => {
+      if (!enterFullscreen || !leaveFullscreen) return showToast('浏览器不支持全屏，可按 H 隐藏界面');
+      try {
+        if (isFullscreen()) await leaveFullscreen.call(document);
+        else await enterFullscreen.call(root);
+      } catch {
+        showToast('无法切换全屏，请检查浏览器的全屏权限');
+      }
+    });
     const btnDirector = document.getElementById('btnDirector');
     const btnMusic = document.getElementById('btnMusic');
     document.getElementById('btnClimax').classList.toggle('active', state.climaxTarget > 0.5);
@@ -6276,10 +6510,21 @@
 
       // Real Music-Box Turntable & 3D Brass Wind-Up Key Rotation
       const boxSpin = (audio.playing ? 0.14 : 0.04) + state.windEnergy * 0.45 + state.climax * 0.08;
-      if(state.playSnow){
-        const angle=turntableGroup.rotation.y;
-        turntableGroup.rotation.y=Math.atan2(Math.sin(angle),Math.cos(angle))*Math.exp(-dt*5);
-      }else turntableGroup.rotation.y += dt * boxSpin;
+      const previousAngle = turntableGroup.rotation.y;
+      if (snowTurn) {
+        snowTurn.elapsed += dt;
+        const blend = THREE.MathUtils.smootherstep(snowTurn.elapsed, 0, 2.2);
+        // A mid-flight switch should not stop the village beneath the moving camera.
+        if (state.playSnow) {
+          const coast = .32 * (1 - Math.exp(-snowTurn.elapsed / .32)) * (1 - blend);
+          turntableGroup.rotation.y = snowTurn.angle - snowTurn.offset * blend + snowTurn.speed * coast;
+        } else {
+          const carry = snowTurn.speed * Math.exp(-snowTurn.elapsed / .32);
+          turntableGroup.rotation.y += dt * THREE.MathUtils.lerp(carry, boxSpin, blend);
+        }
+        if (snowTurn.elapsed >= 2.2) snowTurn = null;
+      } else if (!state.playSnow) turntableGroup.rotation.y += dt * boxSpin;
+      if (dt > 0) tableSpeed = (turntableGroup.rotation.y - previousAngle) / dt;
       drive.rotation.z-=dt*(boxSpin*2.7+state.windEnergy*3);
       idler.rotation.z=Math.PI/16-drive.rotation.z*1.5;
       windKeySpinner.rotation.x -= dt * (boxSpin * 5.2 + state.windEnergy * 9.0);
@@ -6347,6 +6592,11 @@
 
       runFilm(dt);
       director.update(dt);
+      // When leaving the close-up, let the camera dolly out before restoring
+      // the normal zoom limit. A gesture can take over at any point on the way.
+      if (!state.playSnow && (director.transitioning || controls.minDistance < normalMinDistance)) {
+        controls.minDistance = Math.min(normalMinDistance, controls.getDistance());
+      }
       controls.update();
 
       // Animate 3D tree star, candle light flicker, and shaders
