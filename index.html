@@ -429,6 +429,21 @@
       .top-actions { gap:4px; }
       .wish-card, .toast { bottom:56px; }
     }
+    .weather-grid {display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:14px}
+    .weather-grid button {padding:7px 0}
+    .weather-grid [aria-pressed=true] {border-color:var(--gold);color:#ffdf9d;background:#392b20}
+    #snowTools {display:none;gap:6px;flex-wrap:wrap}
+    body.play-snow #snowTools {display:flex}
+    body.play-snow .bottom-hint {display:none}
+    .play-snow .hud-layer {background:linear-gradient(#050a1680,transparent 23%,transparent 85%,#050a165e)}
+    .play-snow .editorial-header {text-shadow:0 2px 7px #050b1c}
+    .play-snow .shot-pill.active, #snowTools button.active {background:#f7d283;color:#241605}
+    .play-snow .shot-pill:not(.active),#snowTools button {background:rgba(6,16,31,.76)}
+    #weatherGrid button {justify-content:center}
+    @media(max-width:390px){#snowTools button{font-size:10px;padding:6px 8px;letter-spacing:0}}
+    @media(max-width:940px){.bottom-bar{flex-direction:column;align-items:flex-start}.shot-pills{max-width:100%}}
+    @media(max-width:465px){.shot-pills{display:grid;grid-template-columns:repeat(5,1fr);width:100%}
+      .shot-pill{font-size:10px;padding:6px 0}.shot-pill span{display:none}#snowTools{gap:4px}}
   </style>
   <script src="https://cdn.jsdelivr.net/npm/tone@15.0.4/build/Tone.js"></script>
   <script type="importmap">
@@ -470,11 +485,18 @@
         <span><kbd>J</kbd> 午夜演出</span>
         <span><kbd>H</kbd> 纯净</span>
       </div>
+      <div id="snowTools" class="hud-interactive">
+        <button class="pill-btn" id="quickWeather" title="点击切换天气"></button>
+        <button class="pill-btn" id="quickBlue">蓝调时刻</button>
+        <button class="pill-btn" id="callBunny">唤小兔</button>
+        <button class="pill-btn" id="callSnowman">逗雪人</button>
+      </div>
       <div class="shot-pills hud-interactive">
-        <button class="shot-pill active" data-shot="hero">1 全景书桌</button>
-        <button class="shot-pill" data-shot="macro">2 树冠微距</button>
-        <button class="shot-pill" data-shot="candle">3 烛台铭牌</button>
-        <button class="shot-pill" data-shot="village">4 雪夜小镇</button>
+        <button class="shot-pill active" data-shot="hero"><span>1 </span>全景书桌</button>
+        <button class="shot-pill" data-shot="macro"><span>2 </span>树冠微距</button>
+        <button class="shot-pill" data-shot="candle"><span>3 </span>烛台铭牌</button>
+        <button class="shot-pill" data-shot="village"><span>4 </span>雪夜小镇</button>
+        <button class="shot-pill" data-shot="play"><span>5 </span>雪中嬉戏</button>
       </div>
     </div>
   </div>
@@ -494,6 +516,7 @@
         </label>
       </div>
       <div class="theme-grid">
+        <button class="theme-chip" data-theme="blue" style="grid-column:1/-1"><span class="swatch" style="background:linear-gradient(135deg,#678cde,#c5b3ee,#ffbc75)"></span>蓝调时刻 · 暮雪暖灯</button>
         <button class="theme-chip active" data-theme="gold"><span class="swatch" style="background:linear-gradient(135deg,#f6c465,#4ee2d8)"></span>圣夜鎏金</button>
         <button class="theme-chip" data-theme="aurora"><span class="swatch" style="background:linear-gradient(135deg,#e2f4ff,#3ef0b4)"></span>极光冰晶</button>
         <button class="theme-chip" data-theme="hearth"><span class="swatch" style="background:linear-gradient(135deg,#ff9e48,#ff546e)"></span>绯红壁炉</button>
@@ -531,6 +554,8 @@
       <div style="font-size:12px;opacity:.72">默认跟随屏幕刷新率，原生分辨率。切到后台暂停画面。</div>
     </div>
     <div class="ctrl-group">
+      <div class="ctrl-label"><span>球内天气</span><span id="weatherLabel"></span></div>
+      <div class="weather-grid" id="weatherGrid" role="group" aria-label="球内天气"></div>
       <div class="ctrl-label"><span>飘雪与星尘密度</span><span id="valSnow">1.00</span></div>
       <input type="range" id="rngSnow" min="0.2" max="2.0" step="0.05" value="1.0" />
     </div>
@@ -546,7 +571,7 @@
     </div>
 
     <div class="ctrl-group">
-      <div class="ctrl-label"><span>互动音效（极光 / 吹烛 / 礼物 / 挂球）</span><span id="valSfxVol">50%</span></div>
+      <div class="ctrl-label"><span>互动音效与风雪</span><span id="valSfxVol">50%</span></div>
       <input type="range" id="rngSfxVol" min="0" max="1" step="0.05" value="0.50" />
     </div>
 
@@ -679,6 +704,7 @@
 
     // === State ===
     const THEMES = {
+      blue: {gold:'#ffb96c',aurora:'#90acff',quote:'Blue Hour · Footprints in the Snow'},
       gold:     { gold: '#f6c465', aurora: '#4ee2d8', quote: 'Drag to Orbit 360° · Midnight Starlight' },
       aurora:   { gold: '#e2f4ff', aurora: '#3ef0b4', quote: 'Glacial Crystal & Borealis Drift' },
       hearth:   { gold: '#ff9e48', aurora: '#ff546e', quote: 'Velvet Hearth & Candlelit Snow' },
@@ -696,6 +722,7 @@
       windEnergy: 0.0,
       candleLit: true,
       wishProjection: 0.0,
+      playSnow: false, blueHour: false,
       autoThemeCycle: true,
       themeInterval: 10.0,
       themePhase: 0.0,
@@ -789,6 +816,7 @@
     function getShots() {
       if (isPortrait()) {
         return {
+          play:{pos:[.96,1.4,.95+1.57/camera.aspect],target:[.855,1.033,.94]},
           village:{ pos:[.68,1.49,4.68],target:[.68,1.31,0] },
           hero:   { pos: [0.65, 2.16, Math.max(8.6, 4.98 / camera.aspect)],  target: [0.65, 1.82, 0.0] },
           macro:  { pos: [1.15, 2.38, 3.85], target: [0.68, 2.15, 0.0] },
@@ -796,6 +824,7 @@
         };
       }
       return {
+        play:{pos:[.91,1.342,2.28],target:[.835,1.026,.91]},
         village:{ pos:[.45,1.51,3.08],target:[.68,1.265,0] },
         hero:   { pos: [0.18, 2.08, 7.95], target: [0.43, 1.28, 0.0] },
         macro:  { pos: [1.32, 2.38, 3.56], target: [0.68, 2.21, 0.0] },
@@ -943,12 +972,12 @@
     alpine.colorSpace = THREE.SRGBColorSpace;
     const valley = new THREE.Mesh(new THREE.PlaneGeometry(26.8,11.15),
       new THREE.ShaderMaterial({
-        uniforms:{plate:{value:alpine},clock:{value:0},cold:{value:state.auroraColor},magic:{value:0}},
+        uniforms:{dusk:{value:0},plate:{value:alpine},clock:{value:0},cold:{value:state.auroraColor},magic:{value:0}},
         vertexShader:`varying vec2 st; void main(){st=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
         fragmentShader:`
           uniform sampler2D plate;
           uniform vec3 cold;
-          uniform float clock,magic;
+          uniform float clock,magic,dusk;
           varying vec2 st;
           void main(){
             vec2 p=st;
@@ -960,6 +989,8 @@
             c*=vec3(.49,.52,.59)*(.55+.45*haze);
             c+=windowLight*vec3(.84,.39,.105)*(1.+.16*flicker);
             c+=cold*magic*c.b*.62;
+            vec3 sky=mix(vec3(.115,.159,.36),vec3(.018,.065,.29),smoothstep(.44,.81,p.y));
+            c+=dusk*(sky*(.15+smoothstep(.32,.7,p.y)) + vec3(.28,.54,1.05)*c.b);
             float falloff=smoothstep(0.,.17,st.y)*(1.-smoothstep(.93,1.,st.y))*side;
             gl_FragColor=vec4(mix(vec3(.001,.002,.005),c,falloff),1.);
           }`
@@ -2161,6 +2192,21 @@
     const snowFloorGeo = new THREE.RingGeometry(0.001, 1.41, 112, 46);
     snowFloorGeo.rotateX(-Math.PI / 2);
     const sfPos = snowFloorGeo.attributes.position;
+    // Weather stays in simulation time, so background tabs never skip a storm.
+    const weatherTypes = [
+      // name, particle coverage, flake scale, fall speed, gust strength, deposition
+      ['初雪',.34,.87,.72,.05,.013],
+      ['细雪',.82,.68,1.12,.12,.024],
+      ['鹅毛大雪',1,1.53,.85,.19,.044],
+      ['风雪',1,1.05,1.72,1,.053],
+      ['雪霁',0,.74,.56,.025,0]
+    ];
+    const weather={mode:-1,index:0,age:0,cover:.34,size:.87,speed:.72,wind:.05,
+      rate:.013,depth:0,applied:0,burial:0,landings:0};
+    const snowBatches=[];
+    function surfaceDrift(x,z){
+      return .024*(.81+.19*Math.sin(x*7+z*3))*THREE.MathUtils.smoothstep(1.41-Math.hypot(x,z),0,.38);
+    }
     function snowHeight(x,z){
       const r=Math.hypot(x,z);
       const edge=Math.max(0,1-Math.pow(r/1.41,2.6));
@@ -2168,14 +2214,16 @@
         .071*Math.sin(3.4*x+.6)*Math.cos(3.1*z)+.022*Math.cos(x*7.5-z*6.5)
         +.009*Math.cos(16*x+7*z)*Math.sin(z*15)
         +.044*Math.exp(-((x+.62)**2+(z-.73)**2)*28));
-      return .74+Math.max(0,mounds);
+      return .74+Math.max(0,mounds)+weather.applied*surfaceDrift(x,z);
     }
     for(let i=0;i<sfPos.count;i++)
       sfPos.setY(i,snowHeight(sfPos.getX(i),sfPos.getZ(i))-.74);
+    const groundBase=sfPos.array.slice(), drift=new Float32Array(sfPos.count);
+    for(let i=0;i<sfPos.count;i++)drift[i]=surfaceDrift(sfPos.getX(i),sfPos.getZ(i));
     // Bake cool contact shadows and amber window spill into the rotating snow field.
     const snowTint = [];
     const footprints = [[-.91,.126,.31],[.87,-.23,.28],[-.05,-.93,.27],
-      [-.18,.944,.138],[.49,.91,.095],[.678,.74,.085],[.40,.54,.17],[-.58,.52,.15],[.22,.72,.15],[-.36,.68,.15]];
+      [-.18,.944,.138],[.49,.91,.095],[.40,.54,.17],[-.58,.52,.15],[.22,.72,.15],[-.36,.68,.15]];
     for (let i=0;i<sfPos.count;i++) {
       const x=sfPos.getX(i), z=sfPos.getZ(i);
       let shade=1-.52*Math.exp(-4*(x*x+z*z)), glow=0;
@@ -2678,6 +2726,7 @@
     const boughTips = [];
     const chimneys=[],clockHands=[];
     const villageTime={value:0};
+    const friends={};
     function buildAlpineScene() {
       const wood = new THREE.MeshStandardMaterial({roughness:0.85,envMapIntensity:0.45});
       const cube = new THREE.BoxGeometry();
@@ -2707,6 +2756,10 @@
             if (!lit) mesh.setColorAt(i,new THREE.Color(tint));
           });
           parent.add(mesh);
+          if(key===roofSnow || parent===treeGroup && key!==grain){
+            snowBatches.push({mesh,base:mesh.instanceMatrix.array.slice(),
+              roof:key===roofSnow,cap:parent===treeGroup && mantles.includes(key)});
+          }
         }
         batches.clear();
       }
@@ -2852,20 +2905,33 @@
       snowmanGroup.rotation.y = .27;
       turntableGroup.add(snowmanGroup);
       {
-        const sOrigin = new THREE.Matrix4();
-        const sParts = [];
+        const joint=(x,y,z)=>{
+          const pivot=new THREE.Group();
+          pivot.position.set(x,y,z);
+          snowmanGroup.add(pivot);
+          return pivot;
+        };
+        friends.head=joint(0,.205,0);
+        friends.hands=[joint(-.077,.142,0),joint(.077,.142,0)];
+        friends.eyes=[];
+        const scarf=new RoundedBoxGeometry(1,1,1,2,.14);
+        const mitten=new THREE.SphereGeometry(.5,16,10);
         const sPut = (shape, color, x, y, z, w, h, d, rz = 0, ry = 0) => {
-          const m = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color, roughness: shape === coal ? .45 : .78, metalness: .04 }));
+          const m = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color, roughness: color === coal ? .35 : .78, metalness: .04 }));
           m.position.set(x, y, z);
           m.rotation.set(0, ry, rz);
           m.scale.set(w, h, d);
-          snowmanGroup.add(m);
-          sParts.push(m);
+          const hand=shape===mitten || color===trim;
+          const parent=hand?friends.hands[Number(x>0)]:y>.205?friends.head:snowmanGroup;
+          if(parent!==snowmanGroup)m.position.sub(parent.position);
+          if(y===.266 || y===.27)friends.eyes.push({mesh:m,height:h});
+          parent.add(m);
+          return m;
         };
         sPut(orb, snow, 0, .106, 0, .216, .234, .216);
         sPut(orb, snow, 0, .255, 0, .163, .163, .163);
         sPut(drum, red, 0, .198, 0, .165, .041, .165);
-        sPut(cube, red, .047, .154, .091, .04, .122, .021, .18);
+        sPut(scarf, red, .047, .154, .091, .04, .122, .021, .18);
         sPut(drum, coal, 0, .326, 0, .198, .016, .198);
         sPut(drum, coal, 0, .37, 0, .129, .086, .129);
         sPut(drum, red, 0, .348, 0, .132, .021, .132);
@@ -2873,18 +2939,22 @@
           sPut(orb, coal, s * .031, .266, .073, .019, .019, .019);
           sPut(cube, trim, s * .119, .168, 0, .013, .126, .014, -s * .94);
         }
-        sPut(orb, 0xff7113, 0, .244, .092, .028, .028, .081);
+        const carrot=new THREE.ConeGeometry(.5,1,18).rotateX(Math.PI/2);
+        sPut(carrot,0xff7321,0,.247,.111,.033,.035,.072);
         for (let i = -2; i <= 2; i++) sPut(lump, coal, i * .012, .221 + i * i * .002, .074, .008, .008, .008);
         for (const s of [-1, 1]) {
           sPut(lump, 0xff9676, s * .051, .247, .062, .028, .014, .012);
-          sPut(lump, red, s * .166, .212, 0, .043, .052, .038, -s * .6);
+          sPut(mitten, red, s * .166, .212, 0, .043, .052, .038, -s * .6);
           sPut(lump, snow, s * .034, .27, .082, .006, .006, .006);
         }
-        sPut(lump, snow, .011, .412, 0, .129, .024, .125);
+        friends.cap=sPut(orb, snow, .011, .412, 0, .129, .024, .125);
         for (let i = 0; i < 2; i++) sPut(orb, coal, 0, .094 + i * .048, .106, .019, .019, .019);
-        batchRigid(snowmanGroup);
+        // Knit fringe and matching gold studs on each mitten.
+        for(let i=0;i<5;i++)sPut(drum,red,.04+.008*i,.091,.092,.005,.017,.006,.18);
+        for(const side of [-1,1])sPut(mitten,0xffc872,.163*side,.201,.018,.008,.008,.006);
+        batchRigid(snowmanGroup,[friends.head,...friends.hands]);
       }
-      window.__snowmanGroup = snowmanGroup;
+      friends.snowman=snowmanGroup;
 
       // Living Snow Hare (independent body + articulated head that gazes up at the passing Santa sleigh!)
       const rabbitGroup = new THREE.Group();
@@ -2912,11 +2982,16 @@
           rPut(rabbitHead, lump, 0xf1a39b, s * .026, .097, .020, .02, .084, .012, -s * .17);
           rPut(rabbitHead, lump, coal, s * .028, .032, .054, .012, .014, .012);
         }
+        for(const side of [-1,1]){
+          rPut(rabbitHead,lump,0xffaca8,side*.034,.02,.043,.015,.008,.009);
+          rPut(rabbitHead,orb,0xffffff,side*.028-.002,.034,.059,.004,.004,.004);
+          rPut(rabbitGroup,orb,snow,side*.044,.077,.042,.028,.055,.034,side*.38);
+        }
         rPut(rabbitHead, lump, 0xba6366, 0, .019, .062, .014, .01, .009);
         batchRigid(rabbitHead);
       }
-      window.__rabbitGroup = rabbitGroup;
-      window.__rabbitHead = rabbitHead;
+      friends.rabbit=rabbitGroup;
+      friends.rabbitHead=rabbitHead;
 
       // Cozy passing silhouette inside the left foreground cabin's warm window
       const cabinSilMat = new THREE.ShaderMaterial({
@@ -3057,6 +3132,95 @@
     }
     buildAlpineScene();
 
+    // Keep immutable rest transforms. Snow builds out along each roof normal,
+    // and a quadratic bend leaves the roots anchored to the trunk.
+    function settleSnow(load){
+      weather.applied=load;
+      for(const {tip,y} of restTips)tip.y=y-.113*load*(tip.x*tip.x+tip.z*tip.z);
+      for(let i=0;i<sfPos.count;i++)sfPos.setY(i,groundBase[3*i+1]+drift[i]*load);
+      sfPos.needsUpdate=true;
+      snowFloorGeo.computeVertexNormals();
+      const glints=scGeo.attributes.position;
+      for(let i=0;i<glints.count;i++)glints.setY(i,scPos[3*i+1]+surfaceDrift(scPos[3*i],scPos[3*i+2])*load);
+      glints.needsUpdate=true;
+      for(const {mesh,base,roof,cap} of snowBatches){
+        const m=mesh.instanceMatrix.array;
+        for(let i=0;i<m.length;i+=16){
+          if(roof){
+            const width=.69+.36*load;
+            for(let j=0;j<3;j++){
+              m[i+4+j]=base[i+4+j]*(.54+1.24*load);
+              m[i+12+j]=base[i+12+j]+base[i+4+j]*.07*(1.24*load-.46);
+              m[i+j]=base[i+j]*width;
+            }
+          }else{
+            const x=base[i+12],z=base[i+14], bend=.113*load;
+            m[i+13]=base[i+13]-bend*(x*x+z*z)+(cap?.012*load:0);
+            for(let j=0;j<12;j+=4){
+              const scale=cap?(j===4?.57+1.08*load:.78+.36*load):1;
+              m[i+j]=base[i+j]*scale;
+              m[i+j+1]=(base[i+j+1]-2*bend*(x*base[i+j]+z*base[i+j+2]))*scale;
+              m[i+j+2]=base[i+j+2]*scale;
+            }
+          }
+        }
+        mesh.instanceMatrix.needsUpdate=true;
+      }
+    }
+    const restTips=boughTips.map(tip=>({tip,y:tip.y}));
+    settleSnow(0);
+
+    const weatherGrid=document.getElementById('weatherGrid');
+    const quickWeather=document.getElementById('quickWeather');
+    function displayWeather(){
+      const name=weatherTypes[weather.index][0];
+      document.getElementById('weatherLabel').textContent=(weather.mode<0?'自动 · ':'')+name;
+      quickWeather.textContent=(weather.mode<0?'↻ ':'❄ ')+name;
+      Array.from(weatherGrid.children).forEach((b,i)=>b.setAttribute('aria-pressed',i-1===weather.mode));
+    }
+    function selectWeather(mode){
+      weather.mode=mode;
+      weather.age=0;
+      if(mode>=0)weather.index=mode;
+      displayWeather();
+    }
+    ['自动轮换',...weatherTypes.map(row=>row[0])].forEach((name,i)=>{
+      const button=document.createElement('button');
+      button.className='pill-btn';
+      button.textContent=name;
+      button.onclick=()=>selectWeather(i-1);
+      weatherGrid.append(button);
+    });
+    quickWeather.onclick=()=>selectWeather(weather.mode<0?(weather.index+1)%5:weather.mode===4?-1:weather.mode+1);
+    document.getElementById('quickBlue').onclick=()=>{
+      document.querySelector(state.blueHour?'[data-theme="gold"]':'[data-theme="blue"]').click();
+    };
+    displayWeather();
+    function updateWeather(dt,t){
+      const w=weather;
+      if(w.mode<0 && (w.age+=dt)>=16){
+        w.age-=16;
+        w.index=(w.index+1)%weatherTypes.length;
+        displayWeather();
+      }
+      const row=weatherTypes[w.index], k=1-Math.exp(-1.65*dt);
+      w.cover+=(row[1]-w.cover)*k;
+      w.size+=(row[2]-w.size)*k;
+      w.speed+=(row[3]-w.speed)*k;
+      w.wind+=(row[4]-w.wind)*k;
+      w.rate+=(row[5]-w.rate)*k;
+      // Use a steady snowfall flux plus the impacts of visible particles.
+      const deposit=state.snowIntensity*(dt*w.rate*.78+w.landings*.00036);
+      w.landings=0;
+      w.burial+=deposit;
+      const thaw=w.index===4 && w.mode<0 ? .052*dt : 0;
+      w.depth=THREE.MathUtils.clamp(w.depth+deposit-thaw,0,1);
+      if(Math.abs(w.depth-w.applied)>.006 || w.depth!==w.applied && (w.depth===0||w.depth===1)){
+        settleSnow(w.depth);
+      }
+      audio.updateWind(t,w.wind);
+    }
+
     // Three plumes in a single draw, animated in turntable space.
     const smokeGeo=new THREE.BufferGeometry();
     const origins=[];
@@ -3097,7 +3261,7 @@
     );
     snowStoryFlake.scale.set(1.2, 0.32, 1.2);
     turntableGroup.add(snowStoryFlake);
-    const puffN = 10;
+    const puffN = 23;
     const puffPos = new Float32Array(puffN * 3);
     const puffVel = new Float32Array(puffN * 3);
     const puffLife = new Float32Array(puffN);
@@ -3118,24 +3282,182 @@
 
     let clockMinute=-1;
     let lastSnowCycle = -1;
-    const _rabbitWorld = new THREE.Vector3();
+    const antics={action:0,start:-10,next:4.6,order:0,hopStart:-20,nextHop:2.8,
+      landed:0,wiggle:-10,shakes:0,hatClock:0};
+    function greetSnowman(action=antics.order++%4){
+      antics.action=action;
+      antics.start=state.simTime;
+      antics.next=state.simTime+9.5;
+      audio.crunch(true);
+    }
+    function tapHat(){
+      // Put the large flake directly on the hat, then restart the seven-second cycle.
+      antics.hatClock=state.simTime-7*.24;
+      lastSnowCycle=-1;
+    }
+    function callRabbit(){
+      const now=state.simTime;
+      antics.wiggle=now;
+      if(now-antics.hopStart>=9){
+        antics.hopStart=now;
+        antics.landed=0;
+        antics.nextHop=now+17;
+      }
+      audio.crunch();
+    }
+    document.getElementById('callBunny').onclick=callRabbit;
+    document.getElementById('callSnowman').onclick=()=>greetSnowman();
+
+    // Footprints are oriented to the local slope. Keep a bounded trail and
+    // fade each pair with the amount of fresh snow that has fallen since.
+    const trail=[], footprintCount=32;
+    const prints=new THREE.InstancedMesh(new THREE.PlaneGeometry(),new THREE.ShaderMaterial({
+      transparent:true,depthWrite:false,
+      vertexShader:`varying vec2 st; varying float alpha;
+        void main(){st=uv*2.-1.;alpha=instanceColor.r;
+          gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}`,
+      fragmentShader:`varying vec2 st; varying float alpha;
+        void main(){
+          float d=length(st);
+          float rim=smoothstep(.44,.84,d)*smoothstep(-.3,.65,st.y);
+          gl_FragColor=vec4(mix(vec3(.048,.091,.19),vec3(.86,.94,1.),rim),
+            alpha*(1.-smoothstep(.59,.99,d))*.7);
+        }`
+    }),footprintCount*2);
+    prints.frustumCulled=false;
+    prints.setColorAt(0,new THREE.Color()); // Allocate the attribute before the first shader compile.
+    prints.count=0;
+    turntableGroup.add(prints);
+    const paw=new THREE.Object3D(),ink=new THREE.Color();
+    function stamp(x,z,yaw,t){
+      if(trail.length===footprintCount)trail.shift();
+      trail.push({x,z,yaw,t,burial:weather.burial});
+    }
+    function drawTracks(t){
+      while(trail.length && (t-trail[0].t>27 || weather.burial-trail[0].burial>.42))trail.shift();
+      let i=0;
+      for(const mark of trail){
+        const {x,z,yaw,burial}=mark;
+        const fade=Math.min(1,(27-t+mark.t)/6,1-(weather.burial-burial)/.42);
+        ink.setScalar(fade);
+        for(const sign of [-1,1]){
+          const px=x+sign*.025*Math.cos(yaw),pz=z-sign*.025*Math.sin(yaw);
+          paw.position.set(px,snowHeight(px,pz)+.003,pz);
+          const dx=(snowHeight(px+.01,pz)-snowHeight(px-.01,pz))*50;
+          const dz=(snowHeight(px,pz+.01)-snowHeight(px,pz-.01))*50;
+          paw.rotation.set(-Math.PI/2-Math.atan(dz),0,Math.atan(dx),'ZXY');
+          paw.rotateZ(yaw+sign*.13);
+          paw.scale.set(.031,.056,1);
+          paw.updateMatrix();
+          prints.setMatrixAt(i,paw.matrix);
+          prints.setColorAt(i++,ink);
+        }
+      }
+      prints.count=i;
+      if(i)prints.instanceColor.needsUpdate=prints.instanceMatrix.needsUpdate=true;
+    }
+    const bunnyShade=new THREE.Mesh(new THREE.PlaneGeometry(.244,.228),new THREE.ShaderMaterial({
+      transparent:true,depthWrite:false,
+      vertexShader:`varying vec2 st;void main(){st=uv*2.-1.;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`varying vec2 st;void main(){
+        gl_FragColor=vec4(.03,.051,.115,.46*(1.-smoothstep(.01,1.,length(st))));}`
+    }));
+    turntableGroup.add(bunnyShade);
+    const hopPath=[[.645,.78],[.608,.93],[.497,1.061],[.35,1.088],[.206,1.032],[.059,1.009]];
+    const hopTime=.56;
+    function hopRabbit(t,dt){
+      if(t>=antics.nextHop)callRabbit();
+      const elapsed=t-antics.hopStart, back=elapsed>=5.9;
+      const progress=Math.min(5,(back?elapsed-5.9:elapsed)/hopTime);
+      const index=Math.min(4,Math.floor(progress)), u=progress-index;
+      const from=hopPath[back?5-index:index],to=hopPath[back?4-index:index+1];
+      const mix=THREE.MathUtils.smoothstep(u,.065,.91);
+      const x=THREE.MathUtils.lerp(from[0],to[0],mix),z=THREE.MathUtils.lerp(from[1],to[1],mix);
+      const rg=friends.rabbit;
+      const arc=Math.max(0,Math.sin(Math.PI*(u-.08)/.84));
+      const angle=Math.atan2(to[0]-from[0],to[1]-from[1]);
+      const target=progress<5?angle:back?-.79:-1.49;
+      rg.rotation.y+=Math.atan2(Math.sin(target-rg.rotation.y),Math.cos(target-rg.rotation.y))*(1-Math.exp(-dt*13));
+      rg.position.set(x,snowHeight(x,z)+.003+.085*arc,z);
+      rg.scale.y+=.11*arc-.09*Math.sin(Math.PI*u)**8*(1-arc);
+      rg.rotation.x=-.22*arc*Math.cos(Math.PI*u);
+      const wiggle=Math.min(1,(t-antics.wiggle)/1.14);
+      rg.rotation.z=Math.sin(wiggle*Math.PI*5)*.17*(1-wiggle);
+      const landed=Math.floor(progress)+(back?5:0);
+      if(landed>antics.landed && elapsed<9){
+        antics.landed=landed;
+        stamp(x,z,angle,t);
+        audio.crunch();
+        if(landed===5){
+          if(t-antics.start>2.1)greetSnowman(2);
+          antics.wiggle=t;
+        }
+      }
+      if(!back && progress===5){
+        // Nudge the mitten, then look up at the snowman.
+        const reach=Math.sin(Math.PI*(elapsed-2.8)/3.1);
+        rg.position.x-=.046*reach;
+        rg.rotation.y+=.022*reach;
+        // A second, cheeky hop bumps the mitten.
+        const bump=Math.max(0,1-Math.abs(elapsed-4.24)/.36);
+        rg.position.y+=.051*THREE.MathUtils.smoothstep(bump,0,1);
+        rg.position.x-=.018*bump;
+        friends.hands[1].rotation.z+=bump*.84;
+        rg.scale.y+=.17*reach;
+        friends.rabbitHead.rotation.x=-.61*reach;
+        friends.rabbitHead.rotation.y=0;
+      }
+      const px=rg.position.x;
+      bunnyShade.position.set(px,snowHeight(px,z)+.004,z);
+      bunnyShade.rotation.set(-Math.PI/2-Math.atan((snowHeight(px,z+.02)-snowHeight(px,z-.02))*25),
+        0,Math.atan((snowHeight(px+.02,z)-snowHeight(px-.02,z))*25),'ZXY');
+      drawTracks(t);
+    }
+    function animateFriend(t){
+      if(t>=antics.next)greetSnowman();
+      const sm=friends.snowman;
+      const u=Math.min(1,(t-antics.start)/2.1), envelope=Math.sin(Math.PI*u)**2;
+      const wave=antics.action===0?envelope:0;
+      const nod=antics.action===1?envelope:0;
+      const nuzzle=t-antics.hopStart;
+      const peek=Math.max(antics.action===2?envelope:0,
+        nuzzle>2.8 && nuzzle<5.9?Math.sin(Math.PI*(nuzzle-2.8)/3.1):0);
+      const snooze=antics.action===3?envelope:0;
+      const left=friends.hands[0],right=friends.hands[1];
+      const storm=weather.wind*weather.wind;
+      left.rotation.z=-wave*(.94+.62*Math.sin(19*u))-storm*.85;
+      right.rotation.z=storm*.85*(1-peek)-peek*(.26+.2*Math.sin(12*t));
+      friends.head.rotation.set(.18*nod*Math.sin(15*u)+.32*snooze+.23*peek,
+        -.2*wave+.66*peek+.066*Math.sin(t*.97),.17*wave+.18*snooze-.11*peek);
+      friends.cap.scale.y=.014+.036*(((t-antics.hatClock)/7+.76)%1);
+      sm.position.y=snowHeight(sm.position.x,sm.position.z)-.005+nod*.034*Math.abs(Math.sin(13*u));
+      sm.rotation.x=.09*snooze;
+      const blink=Math.max(.08,1-.97*snooze-.94*Math.pow(Math.max(0,Math.cos(1.84*t)),96));
+      for(const {mesh,height} of friends.eyes)mesh.scale.y=height*blink;
+    }
+    const hatPosition=new THREE.Vector3();
     const _sleighLocal = new THREE.Vector3();
     function updateTown(t, dt = 0.016){
       villageTime.value=sparkleTime.value=t;
-      // 1. Snowman micro-story: every ~13s a big snowflake lands on his hat -> playful shake!
-      const sm = window.__snowmanGroup;
+      // 1. Snowman micro-story: every 7s a big snowflake lands on his hat -> playful shake!
+      const sm = friends.snowman;
       if (sm) {
-        const period = 13.5;
-        const cycleIdx = Math.floor(t / period);
-        const phase = (t % period) / period;
-        const hatTopY = sm.position.y + 0.425;
+        animateFriend(t);
+        const period = 7;
+        const elapsed=t-antics.hatClock;
+        const cycleIdx=Math.floor(elapsed/period);
+        const phase=elapsed%period/period;
+        const hatTop=friends.cap.localToWorld(hatPosition.set(0,.5,0));
+        turntableGroup.worldToLocal(hatTop);
+        const hatTopY=hatTop.y;
         if (phase < 0.24) {
           const u = phase / 0.24;
           snowStoryFlake.visible = true;
           snowStoryFlake.position.set(
-            sm.position.x + Math.sin(u * 6.0) * 0.06 * (1 - u),
+            hatTop.x + Math.sin(u * 6.0) * 0.06 * (1 - u),
             hatTopY + (1 - u) * 0.85,
-            sm.position.z + Math.cos(u * 5.0) * 0.05 * (1 - u)
+            hatTop.z + Math.cos(u * 5.0) * 0.05 * (1 - u)
           );
           snowStoryFlake.rotation.y = t * 2.4;
           sm.rotation.z *= 0.85;
@@ -3145,11 +3467,13 @@
           snowStoryFlake.visible = false;
           if (cycleIdx !== lastSnowCycle) {
             lastSnowCycle = cycleIdx;
+            antics.shakes++;
+            audio.crunch(true);
             for (let i = 0; i < puffN; i++) {
               const a = (i / puffN) * Math.PI * 2 + Math.random() * 0.4;
-              puffPos[i * 3] = sm.position.x;
+              puffPos[i * 3] = hatTop.x;
               puffPos[i * 3 + 1] = hatTopY;
-              puffPos[i * 3 + 2] = sm.position.z;
+              puffPos[i * 3 + 2] = hatTop.z;
               puffVel[i * 3] = Math.cos(a) * (0.18 + Math.random() * 0.14);
               puffVel[i * 3 + 1] = 0.14 + Math.random() * 0.16;
               puffVel[i * 3 + 2] = Math.sin(a) * (0.18 + Math.random() * 0.14);
@@ -3181,8 +3505,8 @@
       }
 
       // 2. Rabbit micro-story: gazes up & turns head to follow the flying Santa sleigh when nearby!
-      const rg = window.__rabbitGroup;
-      const rh = window.__rabbitHead;
+      const rg = friends.rabbit;
+      const rh = friends.rabbitHead;
       if (rg && rh && typeof flyingSanta !== 'undefined' && flyingSanta.getSleighPos) {
         const sp = flyingSanta.getSleighPos();
         // Convert sleigh position (in heroGroup space) into turntableGroup local space
@@ -3203,6 +3527,7 @@
         rg.scale.y = 1.0 + 0.025 * Math.sin(t * 2.6);
       }
 
+      hopRabbit(t,dt);
       const minute=Math.floor(Date.now()/60000);
       if(minute===clockMinute)return;
       clockMinute=minute;
@@ -3296,9 +3621,10 @@
         k.mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,1,0),1.36);
         treeGroup.add(k.mesh);
       });
-      let settled=false;
+      let settled=false, lastLoad=-1;
       return (t,energy)=>{
-        if(!energy && settled)return;
+        if(!energy && settled && lastLoad===weather.applied)return;
+        lastLoad=weather.applied;
         for(const k of kinds){
           k.hangers.forEach(({tip,angle,size,phase},i)=>{
             peg.position.copy(tip);
@@ -4158,7 +4484,7 @@
           uTime: { value: T0 },
           uPixelRatio: pointScale,
           uClimax: { value: state.climax },
-          uBlow: { value: 0 }, uFall:{value:0},
+          uBlow: { value: 0 }, uFall:{value:0}, uWeather:{value:new THREE.Vector2()},
           uIntensity: { value: state.snowIntensity },
           uGoldColor: { value: state.goldColor },
           uAuroraColor: { value: state.auroraColor },
@@ -4173,6 +4499,7 @@
           uniform float uPixelRatio;
           uniform float uClimax;
           uniform float uBlow, uFall;
+          uniform vec2 uWeather;
           uniform float uIntensity;
           varying float vAlpha;
           varying float vGold;
@@ -4190,7 +4517,12 @@
             vGold = aGold;
             vLayer = aLayer;
             vAlpha = aAlpha * twinkle * uIntensity * (1.0 + uClimax * (aGold > 0.5 ? 0.9 : 0.35) + uBlow * 0.6);
-            gl_PointSize = clamp(aSize * uPixelRatio * (5.2 / max(-mv.z, 0.8)), 1.4, 52.0);
+            float seed=fract(aPhase*3.71);
+            float density=clamp(uWeather.x+uBlow*.7,0.,1.);
+            vAlpha*=smoothstep(seed*.93,seed*.93+.07,density);
+            if(aLayer<.5) vAlpha*=1.36;
+            float scale=uWeather.y*(.88+.12*cos(aPhase+uTime*1.8));
+            gl_PointSize=clamp(scale*aSize*uPixelRatio*(4.7/max(-mv.z,1.38)),1.4,44.);
           }
         `,
         fragmentShader: `
@@ -4205,7 +4537,7 @@
             if (r > 0.5) discard;
             float falloff = vLayer > 1.5
               ? 1.-smoothstep(.18,.5,r)
-              : pow(smoothstep(0.5, 0.0, r), 2.1);
+              : pow(1.-smoothstep(.055,.5,r),1.6);
             vec3 snowCol = mix(vec3(0.86, 0.93, 1.0), uAuroraColor, 0.14);
             vec3 col = mix(snowCol, uGoldColor * 1.25, vGold);
             gl_FragColor = vec4(col, falloff * vAlpha);
@@ -4220,19 +4552,28 @@
       const positions=geo.attributes.position.setUsage(THREE.DynamicDrawUsage);
       function moveSnow(dt,t){
         const wind=mat.uniforms.uBlow.value;
-        mat.uniforms.uFall.value+=dt*(.2+.24*state.climax+.65*wind);
-        const drag=1-Math.exp(-dt*3.6), spin=.12+.31*state.climax+wind;
+        const gust=weather.wind*(.7+.3*Math.sin(t*2.7));
+        const crosswind=.44*Math.cos(t*1.63);
+        const cs=Math.cos(turntableGroup.rotation.y),sn=Math.sin(turntableGroup.rotation.y);
+        mat.uniforms.uWeather.value.set(weather.cover,weather.size);
+        mat.uniforms.uFall.value+=dt*(.2*weather.speed+.24*state.climax+.65*wind);
+        const drag=1-Math.exp(-dt*3.6), spin=.12+.31*state.climax+wind+.52*gust;
         for(let i=0;i<nInside;i++){
           const j=i*3,phase=phases[i];
           let x=pos[j]-.68,y=pos[j+1]-1.98,z=pos[j+2];
           // Linear air resistance, terminal fall speed, updraft and horizontal inertia.
-          velocity[j]+=drag*(z*spin+.091*Math.sin(t+phase)-state.shakeVelZ*.26-velocity[j]);
-          velocity[j+1]+=drag*(-.12-.014*sizes[i]+wind*(.47+.44*Math.sin(phase+t*2))-velocity[j+1]);
-          velocity[j+2]+=drag*(-x*spin+.08*Math.cos(phase+t*.7)-velocity[j+2]);
+          // Outward drift carries some flakes around the tree and past the lens.
+          const rim=i%3===0 ? Math.max(0,1.32-Math.hypot(x,z))*.86 : 0;
+          velocity[j]+=drag*(x*rim+z*spin+gust*(crosswind+.27*Math.sin(t*.7+y*3))
+            +.091*Math.sin(t+phase)-state.shakeVelZ*.26-velocity[j]);
+          velocity[j+1]+=drag*(-(.12+.014*sizes[i])*weather.speed+gust*.085*Math.sin(phase+t*3)+wind*(.47+.44*Math.sin(phase+t*2))-velocity[j+1]);
+          velocity[j+2]+=drag*(z*rim-x*spin+.08*Math.cos(phase+t*.7)-velocity[j+2]);
           x+=dt*velocity[j];y+=dt*velocity[j+1];z+=dt*velocity[j+2];
-          if(y<-.87 && y+1.98<snowHeight(x,z)){
+          if(y<-.87 && y+1.98<snowHeight(x*cs-z*sn,z*cs+x*sn)){
+            if((phase*3.71)%1<weather.cover)weather.landings++;
             y=.81+.39*Math.random();
-            const radius=Math.sqrt(Math.random()*(1.9-y*y)), azimuth=phase+t;
+            const radius=Math.sqrt((.12+.88*Math.random())*(1.9-y*y)), azimuth=phase+t;
+            velocity[j]=velocity[j+2]=0;
             x=radius*Math.cos(azimuth);z=radius*Math.sin(azimuth);
           }
           const d2=x*x+y*y+z*z;
@@ -4729,6 +5070,8 @@
 
     // === 10. Cinematic Chiaroscuro 3-Point Lighting ===
     scene.add(new THREE.HemisphereLight(0x9ebff4,0x633519,0.29));
+    const twilight=new THREE.HemisphereLight(0x82a8ff,0x6765a7,0);
+    scene.add(twilight);
 
     const coolRimLight = new THREE.DirectionalLight(0x80baff, 1.28);
     coolRimLight.position.set(3.8, 5.2, -3.5);
@@ -4831,6 +5174,17 @@
         this.cozyGain = new Tone.Gain(0.0).connect(limiter);
         this.analyser = new Tone.Analyser('fft', 32);
         this.masterGain.connect(this.analyser);
+        this.snowBus=new Tone.Gain(state.sfxVolume).connect(this.masterGain);
+        this.snowBus.connect(this.cozyGain);
+        this.gustGain=new Tone.Gain(0).connect(this.snowBus);
+        const gustFilter=new Tone.Filter({type:'bandpass',frequency:430,Q:1.1}).connect(this.gustGain);
+        new Tone.LFO(.11,270,690).start().connect(gustFilter.frequency);
+        this.gustNoise=new Tone.Noise('pink').connect(gustFilter).start();
+        const crunch=(frequency,attack,decay)=>new Tone.NoiseSynth({
+          noise:{type:'pink'},envelope:{attack,decay,sustain:.08,release:.09},volume:-10
+        }).connect(new Tone.Filter({type:'bandpass',frequency,Q:.76}).connect(this.snowBus));
+        this.stepSnow=crunch(1720,.008,.085);
+        this.rubSnow=crunch(780,.058,.21);
         const reverb = new Tone.Reverb({ decay: 3.6, wet: 0.34 }).connect(this.masterGain);
         const delay = new Tone.FeedbackDelay({ delayTime: '8n.', feedback: 0.18, wet: 0.12 }).connect(reverb);
 
@@ -4989,6 +5343,19 @@
           this.bell.triggerAttackRelease('C6', '32n', now + i * 0.075, 0.32);
         }
       }
+      updateWind(t,wind){
+        if(!this.ready || t<(this.nextGust||0))return;
+        this.nextGust=t+.16;
+        this.gustGain.gain.rampTo((.04+.28*wind)*(.79+.19*Math.sin(t*2.7)),.18);
+      }
+      crunch(rub=false){
+        if(!this.ready || !(this.playing||this.cozyActive) || !state.sfxVolume)return;
+        const synth=rub?this.rubSnow:this.stepSnow;
+        const now=Tone.now();
+        if(now<(synth.nextCrunch||0))return;
+        synth.nextCrunch=now+(rub?.28:.1);
+        synth.triggerAttackRelease(rub?.29:.085,now,.81+Math.random()*.18);
+      }
       playShakeJingle() {
         if (!this.ready || !this.bell) return;
         const now = Tone.now();
@@ -5096,6 +5463,10 @@
     function toggleFilm(){
       if(film){finishFilm();return;}
       if(drawer.classList.contains('open'))document.getElementById('btnCloseDrawer').click();
+      if(state.playSnow) {
+        focusSnow(false);
+        document.querySelector('.shot-pill.active')?.classList.remove('active');
+      }
       director.transitioning=false;
       const shots=getShots(), initial=camera.position.clone().sub(controls.target);
       const polar=new THREE.Spherical().setFromVector3(initial);
@@ -5282,10 +5653,17 @@
         : '♪ 已切回圣诞八音盒模式');
     }
 
+    function focusSnow(active) {
+      state.playSnow=active;
+      document.body.classList.toggle('play-snow',active);
+      controls.minDistance=active ? .68 : 2.6;
+    }
     function setShot(name) {
       finishFilm();
       const shots = getShots();
       if (!shots[name]) return;
+      if(name==='play' && !state.playSnow)showToast('点礼帽抖雪 · 点雪人打招呼 · 点小兔看脚印');
+      focusSnow(name==='play');
       director.goto(shots[name].pos, shots[name].target);
       document.querySelectorAll('.shot-pill').forEach((b) => b.classList.toggle('active', b.dataset.shot === name));
     }
@@ -5470,9 +5848,18 @@
       if (!start || start.id!==e.pointerId || Math.hypot(e.clientX-start.x,e.clientY-start.y)>8) return;
       const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
+      const snowHit=raycaster.intersectObject(friends.snowman,true)[0];
+      const bunnyHit=raycaster.intersectObject(friends.rabbit,true)[0];
+      const treeHit=raycaster.intersectObject(treeHitMesh)[0];
+      const treeDistance=treeHit?.distance??Infinity;
       if (pocketWatch && raycaster.intersectObject(pocketWatch,true).length &&
           !raycaster.intersectObject(glassDomeMesh).length && !raycaster.intersectObject(christmasTrain.hitMesh).length) {
         toggleFilm();
+      } else if(snowHit && snowHit.distance<Math.min(treeDistance,bunnyHit?.distance??Infinity)){
+        if(friends.head.worldToLocal(snowHit.point.clone()).y>.11)tapHat();
+        else greetSnowman();
+      } else if(bunnyHit && bunnyHit.distance<treeDistance){
+        callRabbit();
       } else if (raycaster.intersectObject(flyingSanta.hitMesh).length > 0) {
         triggerGiftAirdrop();
       } else if (raycaster.intersectObject(windKeyHit).length > 0) {
@@ -5484,9 +5871,8 @@
       } else if (window.__candleRefs && raycaster.intersectObject(window.__candleRefs.hitMesh).length > 0) {
         triggerBlowWish();
       } else {
-        const treeHits = raycaster.intersectObject(treeHitMesh);
-        if (treeHits.length > 0) {
-          addUserOrnamentAtWorldPoint(treeHits[0].point);
+        if (treeHit) {
+          addUserOrnamentAtWorldPoint(treeHit.point);
         } else if (raycaster.intersectObject(glassDomeMesh).length > 0) {
           triggerClimax();
         } else if (shootingStars.hasActive()) {
@@ -5602,6 +5988,8 @@
     });
 
     function resumeTheme() {
+      state.blueHour=false;
+      document.getElementById('quickBlue').classList.remove('active');
       const index = THEME_CYCLE_LIST.findIndex(t => t.gold.equals(state.goldColor) && t.aurora.equals(state.auroraColor));
       if(index>=0) state.themePhase=index;
       state.themeFrom = {gold:state.goldColor.clone(),aurora:state.auroraColor.clone(),start:state.themePhase};
@@ -5652,6 +6040,8 @@
     const pickAurora = document.getElementById('pickAurora');
     document.querySelectorAll('.theme-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
+        state.blueHour=chip.dataset.theme==='blue';
+        document.getElementById('quickBlue').classList.toggle('active',state.blueHour);
         const t = THEMES[chip.dataset.theme];
         if (!t) return;
         document.querySelectorAll('.theme-chip').forEach((c) => c.classList.remove('active'));
@@ -5689,6 +6079,7 @@
     document.getElementById('rngSfxVol').addEventListener('input', (e) => {
       const v = parseFloat(e.target.value);
       state.sfxVolume = v;
+      audio.snowBus?.gain.rampTo(v,.055);
       document.getElementById('valSfxVol').textContent = `${Math.round(v * 100)}%`;
     });
 
@@ -5815,6 +6206,7 @@
       else if (e.key === '2') setShot('macro');
       else if (e.key === '3') setShot('candle');
       else if (e.key === '4') setShot('village');
+      else if (e.key === '5') setShot('play');
     });
 
     window.addEventListener('resize', () => {
@@ -5868,7 +6260,10 @@
 
       // Real Music-Box Turntable & 3D Brass Wind-Up Key Rotation
       const boxSpin = (audio.playing ? 0.14 : 0.04) + state.windEnergy * 0.45 + state.climax * 0.08;
-      turntableGroup.rotation.y += dt * boxSpin;
+      if(state.playSnow){
+        const angle=turntableGroup.rotation.y;
+        turntableGroup.rotation.y=Math.atan2(Math.sin(angle),Math.cos(angle))*Math.exp(-dt*5);
+      }else turntableGroup.rotation.y += dt * boxSpin;
       drive.rotation.z-=dt*(boxSpin*2.7+state.windEnergy*3);
       idler.rotation.z=Math.PI/16-drive.rotation.z*1.5;
       windKeySpinner.rotation.x -= dt * (boxSpin * 5.2 + state.windEnergy * 9.0);
@@ -5895,7 +6290,7 @@
         state.nextAutoDrop = state.simTime + 6.5 + Math.random() * 5.0;
         flyingSanta.dropGift(() => {
           audio.playGiftChime();
-          if (state.simTime >= nextWishTime && !document.body.classList.contains('hud-hidden')) {
+          if (!state.playSnow && state.simTime >= nextWishTime && !document.body.classList.contains('hud-hidden')) {
             showWishCard();
             nextWishTime = state.simTime + 45;
           }
@@ -5936,6 +6331,7 @@
 
       // Animate 3D tree star, candle light flicker, and shaders
       const t = state.simTime;
+      updateWeather(dt,t);
       updateTown(t, dt);
       swayOrnaments(t,state.shakeEnergy);
       starGroup.quaternion.copy(treeGroup.getWorldQuaternion(starParentQ).invert()).multiply(camera.quaternion);
@@ -5979,6 +6375,10 @@
       flyingSanta.update(dt, t, state.climax, state.windEnergy);
       christmasTrain.update(dt, state.climax);
       shootingStars.update(dt, t);
+      const dusk=valley.material.uniforms.dusk;
+      dusk.value+=((state.blueHour?1:0)-dusk.value)*(1-Math.exp(-dt*2.1));
+      twilight.intensity=1.35*dusk.value;
+      coolRimLight.intensity=1.28+dusk.value*.64;
       valley.material.uniforms.clock.value=t;
       valley.material.uniforms.magic.value=state.climax;
 
@@ -5994,7 +6394,8 @@
       let updated = false;
       for (let i=0;i<userOrnaments.length;i++) {
         const uo=userOrnaments[i];
-        if(uo.age>=2.4) continue;
+        if(uo.age>=2.4 && uo.load===weather.applied) continue;
+        uo.load=weather.applied;
         updated=true;
         uo.age+=dt;
         const swing=uo.age>=2.4 ? 0 : Math.sin(t*6+uo.phase)*.42*Math.exp(-uo.age*2);
