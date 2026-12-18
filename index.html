@@ -4,9 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>NOËL D'OR · 圣夜鎏金 3D 琉璃雪景球 — Day 012</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700&family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=Noto+Serif+SC:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./assets/fonts.css" />
   <style>
     :root {
       --gold: #f6c465;
@@ -445,15 +443,8 @@
     @media(max-width:465px){.shot-pills{display:grid;grid-template-columns:repeat(5,1fr);width:100%}
       .shot-pill{font-size:10px;padding:6px 0}.shot-pill span{display:none}#snowTools{gap:4px}}
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/tone@15.0.4/build/Tone.js"></script>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-      }
-    }
-  </script>
+  <script src="./assets/Tone.js"></script>
+  <script src="./assets/three-bundle.js"></script>
 </head>
 <body>
   <canvas id="stage"></canvas>
@@ -629,22 +620,24 @@
   </div>
   <div class="toast" id="toast"></div>
 
-  <script src="./assets.js"></script>
-  <script src="./alpine.js"></script>
-  <script src="./models.js"></script>
-  <script type="module">
-    import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-    import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-    import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-
-    import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+  <script src="./assets/assets.js"></script>
+  <script src="./assets/alpine.js"></script>
+  <script src="./assets/models.js"></script>
+  <script>
+    (() => {
+    const {
+      THREE,
+      OrbitControls,
+      GLTFLoader,
+      RGBELoader,
+      RoundedBoxGeometry,
+      EffectComposer,
+      RenderPass,
+      UnrealBloomPass,
+      ShaderPass,
+      OutputPass,
+      mergeGeometries,
+    } = window.__THREE_BUNDLE__;
 
     // Bake rigid parts into their parent's coordinates. Moving joints and hit targets stay live.
     function batchRigid(root, joints = []) {
@@ -6415,6 +6408,7 @@
       composer.render();
     }
     requestAnimationFrame(animate);
+    })();
   </script>
 </body>
 </html>

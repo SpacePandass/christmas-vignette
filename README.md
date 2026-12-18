@@ -45,7 +45,7 @@ npx serve .
 ```
 随后在浏览器访问 `http://localhost:8080`。
 
-> 提示：首次加载会从 CDN 引入 Three.js、Tone.js 与 Google Fonts，请保持网络连接畅通。
+> 提示：所有依赖与资源（Three.js、Tone.js、字体与 3D 资产）均已本地化至 `assets/` 目录，支持 **100% 纯离线运行**，打开页面不会发起任何外部网络请求。
 
 ---
 
@@ -74,13 +74,18 @@ npx serve .
 
 ```text
 christmas-vignette/
-├── index.html   # 主场景、Three.js 渲染管线、GLSL 着色器、Tone.js 音频引擎与 HUD
-├── assets.js    # 打包内联的环境贴图与视觉纹理资源
-├── models.js    # 打包内联的 3D 模型资产
-├── alpine.js    # 打包内联的冬日雪山与小镇生态资产
-├── .gitignore   # 忽略本地评审与临时目录
-├── README.md    # 项目说明文档
-└── LICENSE      # GNU GPL v3.0 开源协议
+├── index.html          # 主入口页面、渲染管线、GLSL 着色器、音频引擎与 HUD
+├── README.md           # 项目说明文档
+├── LICENSE             # GNU GPL v3.0 开源协议
+├── .gitignore          # 忽略本地评审与临时目录
+└── assets/             # 全部离线依赖与打包资源
+    ├── three-bundle.js # Three.js 0.170.0 及后处理/控制器/加载器本地打包模块
+    ├── Tone.js         # Tone.js 15.0.4 本地音频合成引擎
+    ├── fonts.css       # 本地离线字体样式表
+    ├── fonts/          # Cinzel / Cormorant Garamond / Noto Serif SC 本地 WOFF2 字体
+    ├── assets.js       # 打包内联的环境贴图与视觉纹理资源
+    ├── models.js       # 打包内联的 3D 模型资产
+    └── alpine.js       # 打包内联的冬日雪山与小镇生态资产
 ```
 
 ---
