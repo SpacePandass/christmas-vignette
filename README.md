@@ -90,7 +90,6 @@ christmas-vignette/
 - `main`：默认主分支，包含最新完整体验与说明文档
 - `feat/winter-village-v4`：v4 冬日雪中嬉戏机位、球内天气系统、蓝调时刻主题与小兔/雪人互动
 - `feat/v36-cinematic-polish`：v3.6–v3.7 电影级玻璃光学、FBM 极光、静夜陪伴与星光投影打磨
-- `master`：初版 `ver1` 里程碑存档
 
 ---
 
