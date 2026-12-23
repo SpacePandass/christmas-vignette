@@ -6897,28 +6897,13 @@
     megaBatchPBR(scene, [heroGroup, bgGroup, photoFrameGroup, pocketWatch, christmasTrain.hitMesh.parent?.parent,
       contactShadowMesh, deskSnowProj, roomStarProj, tableMesh, runnerMesh, snowSystem.points], true);
 
-    // Freeze local matrices on all static meshes so scene.updateMatrixWorld() skips redundant recomposition.
-    const dynRoots = new Set([turntableGroup, treeGroup, heroGroup, bgGroup, friends.snowman, friends.rabbit,
-      drive, idler, windKeyGroup, windKeySpinner, santaPivot, christmasTrain.hitMesh.parent?.parent,
-      roomStarProj, ...clockHands]);
+    // Cache only fixed local transforms (megaBatchPBR meshes already freeze themselves).
+    // Never freeze moving stars under bgGroup, falling gift boxes, snowStoryFlake, or bunnyShade!
     for (const mesh of [valley, auroraMesh, tableMesh, runnerMesh, deskSnowProj,
                         frameOuter, frameRim, photoPlane, glassDomeMesh, lip]) {
       mesh.updateMatrix();
       mesh.matrixAutoUpdate = false;
     }
-    scene.traverse(o => {
-      if (o.isMesh && o.matrixAutoUpdate && !dynRoots.has(o)) {
-        let p = o.parent, isDyn = false;
-        while (p && p !== scene) {
-          if (p === friends.snowman || p === friends.rabbit || p === santaPivot || p === christmasTrain.hitMesh.parent?.parent) { isDyn = true; break; }
-          p = p.parent;
-        }
-        if (!isDyn && !o.isInstancedMesh && o !== starGroup && o !== starFlare && o !== windKeySpinner && o !== drive && o !== idler && !clockHands.includes(o)) {
-          o.updateMatrix();
-          o.matrixAutoUpdate = false;
-        }
-      }
-    });
 
     // === 13. Main 3D Render Loop ===
     // Warm up the effects on frame one to avoid shader compilation on first use.
