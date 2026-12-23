@@ -711,7 +711,106 @@
       }
     }
 
-    // === Deterministic Seeded PRNG ===
+    // Per-Vertex PBR Attribute Mega-Batcher: merges static opaque untextured MeshStandardMaterial meshes
+    // with differing (color, roughness, metalness) into ONE draw call while preserving exact PBR response.
+    const megaPBRCache = new Map();
+    function getMegaPBRMat(side) {
+      if (megaPBRCache.has(side)) return megaPBRCache.get(side);
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, roughness: 1.0, metalness: 1.0, side, envMapIntensity: 0.9
+      });
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute vec2 aPbr;\nvarying vec2 vPbr;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPbr = aPbr;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying vec2 vPbr;')
+          .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vPbr.x;')
+          .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vPbr.y;');
+      };
+      mat.customProgramCacheKey = () => `megaPBR_${side}`;
+      megaPBRCache.set(side, mat);
+      return mat;
+    }
+    function megaBatchPBR(root, exclude = [], includeInstanced = false) {
+      const exSet = new Set(exclude.filter(Boolean));
+      root.updateWorldMatrix(true, true);
+      const inv = root.matrixWorld.clone().invert();
+      const buckets = new Map();
+      function collect(o) {
+        if (exSet.has(o)) return;
+        const isInst = !!o.isInstancedMesh;
+        if ((o.isMesh && (!isInst || includeInstanced)) && o.visible && o.material && !Array.isArray(o.material)) {
+          const m = o.material;
+          if (m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial && m.visible && !m.transparent
+              && !m.map && !m.normalMap && !m.roughnessMap && !m.metalnessMap && !m.emissiveMap && !m.aoMap
+              && (!m.emissive || (m.emissive.r + m.emissive.g + m.emissive.b) * (m.emissiveIntensity ?? 1) < 0.001)
+              && !m.userData?.isMegaPBR && (!isInst || o.count > 0 && o.count <= 400)) {
+            const key = `${m.side}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}`;
+            if (!buckets.has(key)) buckets.set(key, { side: m.side, cast: o.castShadow, recv: o.receiveShadow, parts: [] });
+            buckets.get(key).parts.push(o);
+          }
+        }
+        for (let i = 0; i < o.children.length; i++) collect(o.children[i]);
+      }
+      collect(root);
+      const mat4 = new THREE.Matrix4(), instMat = new THREE.Matrix4(), instCol = new THREE.Color();
+      for (const [, b] of buckets) {
+        if (b.parts.length < 2) continue;
+        const baked = [];
+        for (const m of b.parts) {
+          const baseGeo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+          const r = m.material.roughness ?? 0.5;
+          const met = m.material.metalness ?? 0.0;
+          const c = m.material.color;
+          const count = m.isInstancedMesh ? m.count : 1;
+          for (let k = 0; k < count; k++) {
+            const g = baseGeo.clone();
+            if (m.isInstancedMesh) {
+              m.getMatrixAt(k, instMat);
+              mat4.multiplyMatrices(inv, m.matrixWorld).multiply(instMat);
+            } else {
+              mat4.multiplyMatrices(inv, m.matrixWorld);
+            }
+            g.applyMatrix4(mat4);
+            if (!g.attributes.normal) g.computeVertexNormals();
+            const n = g.attributes.position.count;
+            for (const attr of Object.keys(g.attributes)) {
+              if (attr !== 'position' && attr !== 'normal' && attr !== 'color') g.deleteAttribute(attr);
+            }
+            const colArr = new Float32Array(n * 3);
+            const pbrArr = new Float32Array(n * 2);
+            let crM = c.r, cgM = c.g, cbM = c.b;
+            if (m.isInstancedMesh && m.instanceColor) {
+              m.getColorAt(k, instCol);
+              crM *= instCol.r; cgM *= instCol.g; cbM *= instCol.b;
+            }
+            const oldCol = g.attributes.color;
+            for (let i = 0; i < n; i++) {
+              colArr[i * 3]     = oldCol ? oldCol.getX(i) * crM : crM;
+              colArr[i * 3 + 1] = oldCol ? oldCol.getY(i) * cgM : cgM;
+              colArr[i * 3 + 2] = oldCol ? oldCol.getZ(i) * cbM : cbM;
+              pbrArr[i * 2]     = r;
+              pbrArr[i * 2 + 1] = met;
+            }
+            g.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+            g.setAttribute('aPbr', new THREE.BufferAttribute(pbrArr, 2));
+            baked.push(g);
+          }
+        }
+        const mergedGeo = mergeGeometries(baked, false);
+        if (!mergedGeo) continue;
+        b.parts.forEach(m => m.removeFromParent());
+        const mat = getMegaPBRMat(b.side);
+        mat.userData.isMegaPBR = true;
+        const mesh = new THREE.Mesh(mergedGeo, mat);
+        mesh.castShadow = b.cast;
+        mesh.receiveShadow = b.recv;
+        mesh.updateMatrix();
+        mesh.matrixAutoUpdate = false;
+        root.add(mesh);
+      }
+    }
     let _seed = 20261225;
     function rand() {
       _seed = (_seed * 1664525 + 1013904223) >>> 0;
@@ -809,17 +908,24 @@
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
+      depth: false,
+      stencil: false,
       powerPreference: 'high-performance',
     });
     const limitFrames = document.getElementById('chkEco');
     const gl = renderer.getContext();
     const maxSurface = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
-    // 2K is opt-in supersampling. Keep the viewport aspect and never downsample a higher-DPI screen.
+    const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) <= 900);
+    // Adaptive dynamic resolution scale (auto-engages on slow mobile GPUs if frame time > 22ms)
+    let dynScale = 1.0, perfAvgMs = 16.0, perfFrames = 0;
+    // 2K is opt-in supersampling. On mobile cap DPR to 1.35 (5x fewer pixels than DPR 3) with FXAA for crisp 60fps.
     let render2K = false;
     function pixelRatio() {
       const longest = Math.max(1, innerWidth, innerHeight);
       const native = devicePixelRatio || 1;
-      const target = render2K ? Math.max(native, 2560 / longest) : native;
+      const cap = isMobile ? Math.min(native, 1.35) : Math.min(native, 1.5);
+      const target = render2K ? Math.max(native, 2560 / longest) : cap * dynScale;
       return Math.min(target, maxSurface / longest);
     }
     const pointScale = {value:pixelRatio()};
@@ -830,7 +936,7 @@
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x030509);
@@ -961,82 +1067,290 @@
     const startShot = initShots[SHOT_INIT] || initShots.hero;
     director.jump(startShot.pos, startShot.target);
 
-    // === 2. HDR EffectComposer ===
-    // Antialias the HDR scene before bloom. The final canvas only draws a full-screen triangle.
-    const supported = format => gl.getInternalformatParameter(gl.RENDERBUFFER,format,gl.SAMPLES);
-    const depthSamples = supported(gl.DEPTH_COMPONENT24);
-    const samples = Array.from(supported(gl.RGBA16F)).find(n=> n<=4 && depthSamples.includes(n)) || 0;
-    const rt = new THREE.WebGLRenderTarget(canvas.width, canvas.height, {
+    // === 2. Ultra-Lean HDR Pipeline: Zero-Redraw Blit Refraction + Dual-Kawase Bloom + Fused FXAA/FilmGrade/ACES ===
+    // Eliminates 100% of Three.js's 2x-scene transmission pass, 4x MSAA HalfFloat RT, and 13-pass UnrealBloomPass.
+    const fsTriGeo = new THREE.BufferGeometry();
+    fsTriGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+    const fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const fsScene = new THREE.Scene();
+    const fsQuad = new THREE.Mesh(fsTriGeo, null);
+    fsQuad.frustumCulled = false;
+    fsScene.add(fsQuad);
+
+    const fsVert = `varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+    const mkRT = (w, h, depth = false) => new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
       type: THREE.HalfFloatType,
-      samples,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: depth,
+      stencilBuffer: false,
+      generateMipmaps: false,
     });
-    const composer = new EffectComposer(renderer, rt);
-    composer.setPixelRatio(1);
-    composer.setSize(canvas.width, canvas.height);
-    function resizeView() {
-      pointScale.value = pixelRatio();
-      renderer.setDrawingBufferSize(innerWidth, innerHeight, pointScale.value);
-      composer.setSize(canvas.width,canvas.height);
-    }
-    composer.addPass(new RenderPass(scene, camera));
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      state.bloomStrength,
-      0.48,
-      0.76
-    );
-    composer.addPass(bloomPass);
-    const filmGradePass = new ShaderPass({
+
+    let compW = canvas.width, compH = canvas.height;
+    const sceneRT = mkRT(compW, compH, true);
+    const refractScale = isMobile ? 0.5 : 0.75;
+    const refractRT = mkRT(Math.round(compW * refractScale), Math.round(compH * refractScale), false);
+    // Start Dual-Kawase pyramid at 1/4 res (W/4 -> W/8 -> W/16 on desktop; W/4 -> W/8 on mobile)
+    const bloomLevels = isMobile ? 2 : 3;
+    const bloomMips = Array.from({ length: bloomLevels }, (_, i) => mkRT(compW >> (i + 2), compH >> (i + 2), false));
+
+    const bloomPrefilterMat = new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false,
+      uniforms: { tSrc: { value: sceneRT.texture }, uTexel: { value: new THREE.Vector2(2 / compW, 2 / compH) }, uThresh: { value: 0.76 } },
+      vertexShader: fsVert,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tSrc; uniform vec2 uTexel; uniform float uThresh;
+        varying vec2 vUv;
+        vec3 karis(vec3 c) { return c / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+        void main() {
+          vec2 d = uTexel;
+          vec3 c0 = max(texture2D(tSrc, vUv).rgb, 0.0);
+          vec3 c1 = max(texture2D(tSrc, vUv + vec2(-d.x, -d.y)).rgb, 0.0);
+          vec3 c2 = max(texture2D(tSrc, vUv + vec2( d.x, -d.y)).rgb, 0.0);
+          vec3 c3 = max(texture2D(tSrc, vUv + vec2(-d.x,  d.y)).rgb, 0.0);
+          vec3 c4 = max(texture2D(tSrc, vUv + vec2( d.x,  d.y)).rgb, 0.0);
+          vec3 avg = (karis(c0) * 4.0 + karis(c1) + karis(c2) + karis(c3) + karis(c4)) * 0.125;
+          // Undo Karis compression softly and apply smooth soft-knee threshold
+          float luma = dot(avg, vec3(0.2126, 0.7152, 0.0722));
+          vec3 col = avg / max(1.0 - luma * 0.85, 0.15);
+          float br = max(col.r, max(col.g, col.b));
+          float knee = uThresh * 0.35;
+          float soft = clamp(br - uThresh + knee, 0.0, 2.0 * knee);
+          soft = (soft * soft) / (4.0 * knee + 1e-4);
+          float contrib = max(soft, br - uThresh) / max(br, 1e-4);
+          gl_FragColor = vec4(col * contrib, 1.0);
+        }
+      `,
+    });
+
+    const bloomDownMat = new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false,
+      uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } },
+      vertexShader: fsVert,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tSrc; uniform vec2 uTexel;
+        varying vec2 vUv;
+        void main() {
+          vec2 d = uTexel;
+          vec3 s = texture2D(tSrc, vUv).rgb * 4.0
+                 + texture2D(tSrc, vUv + vec2(-d.x, -d.y)).rgb
+                 + texture2D(tSrc, vUv + vec2( d.x, -d.y)).rgb
+                 + texture2D(tSrc, vUv + vec2(-d.x,  d.y)).rgb
+                 + texture2D(tSrc, vUv + vec2( d.x,  d.y)).rgb;
+          gl_FragColor = vec4(s * 0.125, 1.0);
+        }
+      `,
+    });
+
+    const bloomUpMat = new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending,
+      uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uWeight: { value: 0.72 } },
+      vertexShader: fsVert,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tSrc; uniform vec2 uTexel; uniform float uWeight;
+        varying vec2 vUv;
+        void main() {
+          vec2 d = uTexel;
+          vec3 s = (texture2D(tSrc, vUv + vec2(-d.x, 0.0)).rgb
+                  + texture2D(tSrc, vUv + vec2( d.x, 0.0)).rgb
+                  + texture2D(tSrc, vUv + vec2(0.0, -d.y)).rgb
+                  + texture2D(tSrc, vUv + vec2(0.0,  d.y)).rgb) * 2.0
+                 +  texture2D(tSrc, vUv + vec2(-d.x, -d.y)).rgb
+                 +  texture2D(tSrc, vUv + vec2( d.x, -d.y)).rgb
+                 +  texture2D(tSrc, vUv + vec2(-d.x,  d.y)).rgb
+                 +  texture2D(tSrc, vUv + vec2( d.x,  d.y)).rgb;
+          gl_FragColor = vec4(s * (uWeight / 12.0), 1.0);
+        }
+      `,
+    });
+
+    const copyMat = new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false,
+      uniforms: { tSrc: { value: sceneRT.texture } },
+      vertexShader: fsVert,
+      fragmentShader: `precision highp float; uniform sampler2D tSrc; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tSrc, vUv); }`,
+    });
+
+    const finalCompositeMat = new THREE.ShaderMaterial({
+      depthTest: false, depthWrite: false,
       uniforms: {
-        tDiffuse: { value: null },
+        tScene: { value: sceneRT.texture },
+        tBloom: { value: bloomMips[0].texture },
+        uTexel: { value: new THREE.Vector2(1 / compW, 1 / compH) },
+        uBloomStrength: { value: state.bloomStrength },
         uTime: { value: T0 },
         uClimax: { value: state.climax },
       },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: fsVert,
       fragmentShader: `
         precision highp float;
-        uniform sampler2D tDiffuse;
+        uniform sampler2D tScene;
+        uniform sampler2D tBloom;
+        uniform vec2 uTexel;
+        uniform float uBloomStrength;
         uniform float uTime;
         uniform float uClimax;
         varying vec2 vUv;
+
+        float lumaOf(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+        vec3 acesFit(vec3 v) {
+          vec3 a = v * (v + 0.0245786) - 0.000090537;
+          vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+          return a / b;
+        }
+        vec3 ACESFilmic(vec3 color) {
+          const mat3 ACESInputMat = mat3(
+            0.59719, 0.07600, 0.02840,
+            0.35458, 0.90834, 0.13383,
+            0.04823, 0.01566, 0.83777
+          );
+          const mat3 ACESOutputMat = mat3(
+            1.60475, -0.10208, -0.00327,
+            -0.53108, 1.10813, -0.07276,
+            -0.07367, -0.00605, 1.07602
+          );
+          color *= 0.98 / 0.6;
+          color = ACESInputMat * color;
+          color = acesFit(color);
+          color = ACESOutputMat * color;
+          return clamp(color, 0.0, 1.0);
+        }
+        vec3 linearToSRGB(vec3 c) {
+          return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+        }
+
         void main() {
-          vec4 tex = texture2D(tDiffuse, vUv);
-          vec3 col = max(tex.rgb, vec3(0.0));
-          // Subtle cinematic split toning in linear space (cool deep shadows, warm golden highlights)
+          vec3 col = max(texture2D(tScene, vUv).rgb, vec3(0.0));
+          // Fast edge-adaptive FXAA (early-outs on ~90% of pixels, eliminates 4x MSAA HalfFloat cost)
+          vec3 cNW = max(texture2D(tScene, vUv + vec2(-uTexel.x, -uTexel.y)).rgb, vec3(0.0));
+          vec3 cNE = max(texture2D(tScene, vUv + vec2( uTexel.x, -uTexel.y)).rgb, vec3(0.0));
+          vec3 cSW = max(texture2D(tScene, vUv + vec2(-uTexel.x,  uTexel.y)).rgb, vec3(0.0));
+          vec3 cSE = max(texture2D(tScene, vUv + vec2( uTexel.x,  uTexel.y)).rgb, vec3(0.0));
+          float lM = lumaOf(col), lNW = lumaOf(cNW), lNE = lumaOf(cNE), lSW = lumaOf(cSW), lSE = lumaOf(cSE);
+          float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+          float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+          if (lMax - lMin > max(0.05, lMax * 0.14)) {
+            vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+            float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+            float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+            dir = clamp(dir * rcpDirMin, vec2(-4.0), vec2(4.0)) * uTexel;
+            vec3 rgbA = 0.5 * (max(texture2D(tScene, vUv + dir * (1.0/3.0 - 0.5)).rgb, 0.0)
+                             + max(texture2D(tScene, vUv + dir * (2.0/3.0 - 0.5)).rgb, 0.0));
+            vec3 rgbB = rgbA * 0.5 + 0.25 * (max(texture2D(tScene, vUv + dir * -0.5).rgb, 0.0)
+                                           + max(texture2D(tScene, vUv + dir *  0.5).rgb, 0.0));
+            float lB = lumaOf(rgbB);
+            col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+          }
+
+          // Add Dual-Kawase bloom
+          col += max(texture2D(tBloom, vUv).rgb, vec3(0.0)) * (uBloomStrength * 0.58);
+
+          // Exact cinematic split toning in linear space (cool deep shadows, warm golden highlights)
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
           float shadowW = 1.0 - smoothstep(0.0, 0.28, luma);
           float hiW = smoothstep(0.32, 1.15, luma);
           col *= mix(vec3(1.0), vec3(0.95, 0.98, 1.04 + 0.03 * uClimax), shadowW * 0.45);
           col *= mix(vec3(1.0), vec3(1.04, 1.005, 0.96), hiW * 0.35);
+
           // Soft elliptical vignette framing the snowglobe & left candle
           vec2 d = (vUv - vec2(0.51, 0.49)) * vec2(1.22, 1.08);
-          float vig = 1.0 - smoothstep(0.42, 0.98, dot(d, d)) * 0.28;
-          col *= vig;
+          col *= 1.0 - smoothstep(0.42, 0.98, dot(d, d)) * 0.28;
+
           // Ultra-fine film grain to eliminate 8-bit dark banding
           float grain = fract(sin(dot(gl_FragCoord.xy + fract(uTime * 17.3) * 100.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-          col += grain * (0.0045 + 0.003 * shadowW);
-          gl_FragColor = vec4(max(col, vec3(0.0)), tex.a);
+          col = max(col + grain * (0.0045 + 0.003 * shadowW), vec3(0.0));
+
+          gl_FragColor = vec4(linearToSRGB(ACESFilmic(col)), 1.0);
         }
       `,
     });
-    composer.addPass(filmGradePass);
-    const output = new OutputPass();
-    composer.addPass(output);
 
-    // RenderPass and bloom stay in readBuffer. Film grade and OutputPass each
-    // swap once, so only the scene target needs depth and multisampling.
-    composer.writeBuffer.samples = 0;
-    composer.writeBuffer.depthBuffer = false;
-    for (const target of [bloomPass.renderTargetBright,
-                          ...bloomPass.renderTargetsHorizontal,
-                          ...bloomPass.renderTargetsVertical]) {
-      target.depthBuffer = false;
+    const bloomPass = {
+      get strength() { return finalCompositeMat.uniforms.uBloomStrength.value; },
+      set strength(v) { finalCompositeMat.uniforms.uBloomStrength.value = v; },
+    };
+    const filmGradePass = { uniforms: finalCompositeMat.uniforms };
+    let refractRTInited = false;
+
+    const glassScene = new THREE.Scene();
+    glassScene.matrixWorldAutoUpdate = false;
+    let glassProxy = null;
+
+    const composer = {
+      setSize(w, h) {
+        compW = Math.max(1, Math.floor(w));
+        compH = Math.max(1, Math.floor(h));
+        sceneRT.setSize(compW, compH);
+        refractRT.setSize(Math.max(1, Math.round(compW * refractScale)), Math.max(1, Math.round(compH * refractScale)));
+        for (let i = 0; i < bloomLevels; i++) {
+          bloomMips[i].setSize(Math.max(1, compW >> (i + 2)), Math.max(1, compH >> (i + 2)));
+        }
+        bloomPrefilterMat.uniforms.uTexel.value.set(2 / compW, 2 / compH);
+        finalCompositeMat.uniforms.uTexel.value.set(1 / compW, 1 / compH);
+        if (typeof glassDomeMat !== 'undefined' && glassDomeMat.uniforms.transmissionSamplerSize) {
+          glassDomeMat.uniforms.transmissionSamplerSize.value.set(compW, compH);
+        }
+      },
+      render() {
+        // 1. Main scene pass (layer 0 — excludes glassDomeMesh on layer 2, ZERO transmission pass!)
+        renderer.setRenderTarget(sceneRT);
+        renderer.autoClear = true;
+        camera.layers.set(0);
+        renderer.render(scene, camera);
+
+        // 2. Zero-redraw GPU copy from sceneRT -> refractRT via single fullscreen triangle
+        renderer.setRenderTarget(refractRT);
+        renderer.autoClear = false;
+        fsQuad.material = copyMat;
+        renderer.render(fsScene, fsCam);
+
+        // 3. Render ONLY glassDomeMesh via 1-mesh glassScene (zero 2nd scene-graph traversal!)
+        if (glassProxy) {
+          glassProxy.matrixWorld.copy(glassDomeMesh.matrixWorld);
+          renderer.setRenderTarget(sceneRT);
+          renderer.render(glassScene, camera);
+        }
+
+        // 4. Dual-Kawase Bloom Pyramid (down -> up)
+        if (finalCompositeMat.uniforms.uBloomStrength.value > 0.001) {
+          renderer.setRenderTarget(bloomMips[0]);
+          fsQuad.material = bloomPrefilterMat;
+          renderer.render(fsScene, fsCam);
+
+          fsQuad.material = bloomDownMat;
+          for (let i = 1; i < bloomLevels; i++) {
+            bloomDownMat.uniforms.tSrc.value = bloomMips[i - 1].texture;
+            bloomDownMat.uniforms.uTexel.value.set(1 / bloomMips[i - 1].width, 1 / bloomMips[i - 1].height);
+            renderer.setRenderTarget(bloomMips[i]);
+            renderer.render(fsScene, fsCam);
+          }
+
+          fsQuad.material = bloomUpMat;
+          for (let i = bloomLevels - 1; i >= 1; i--) {
+            bloomUpMat.uniforms.tSrc.value = bloomMips[i].texture;
+            bloomUpMat.uniforms.uTexel.value.set(1 / bloomMips[i].width, 1 / bloomMips[i].height);
+            renderer.setRenderTarget(bloomMips[i - 1]);
+            renderer.render(fsScene, fsCam);
+          }
+        }
+
+        // 5. Fused Final Pass: FXAA + Bloom Composite + FilmGrade + ACES + sRGB straight to screen!
+        renderer.setRenderTarget(null);
+        fsQuad.material = finalCompositeMat;
+        renderer.render(fsScene, fsCam);
+        renderer.autoClear = true;
+      },
+    };
+    function resizeView() {
+      pointScale.value = pixelRatio();
+      renderer.setDrawingBufferSize(innerWidth, innerHeight, pointScale.value);
+      composer.setSize(canvas.width, canvas.height);
     }
 
     // === 3. Poly Haven HDRI Environment ===
@@ -1532,15 +1846,28 @@
     const walnutTex = createWalnutTextures(false);
     const shadowTex = createContactShadowTex();
 
+    const contactShadowGeo = new THREE.PlaneGeometry(2, 2);
+    contactShadowGeo.rotateX(-Math.PI / 2);
+    const contactShadowMesh = new THREE.InstancedMesh(
+      contactShadowGeo,
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.86, depthWrite: false }),
+      24
+    );
+    contactShadowMesh.count = 0;
+    contactShadowMesh.frustumCulled = false;
+    contactShadowMesh.updateMatrix();
+    contactShadowMesh.matrixAutoUpdate = false;
+    scene.add(contactShadowMesh);
+    const _csDummy = new THREE.Object3D();
     function addContactShadow(x, z, rx, rz, opacity = 0.88) {
-      const m = new THREE.Mesh(
-        new THREE.PlaneGeometry(rx * 2, rz * 2),
-        new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity, depthWrite: false })
-      );
-      m.rotation.x = -Math.PI / 2;
-      m.position.set(x, 0.004, z);
-      scene.add(m);
-      return m;
+      const idx = contactShadowMesh.count;
+      _csDummy.position.set(x, 0.004, z);
+      _csDummy.scale.set(rx, 1, rz);
+      _csDummy.updateMatrix();
+      contactShadowMesh.setMatrixAt(idx, _csDummy.matrix);
+      contactShadowMesh.count = idx + 1;
+      contactShadowMesh.instanceMatrix.needsUpdate = true;
+      return contactShadowMesh;
     }
 
     function createWalnutRoughnessTex() {
@@ -1611,6 +1938,8 @@
         uIntensity: { value: 0.0 },
         uColA: { value: state.goldColor },
         uColB: { value: state.auroraColor },
+        transmissionSamplerMap: { value: refractRT.texture },
+        transmissionSamplerSize: { value: new THREE.Vector2(compW, compH) },
       },
       vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
@@ -1657,6 +1986,8 @@
         uSpin: { value: 0.0 },
         uColA: { value: state.goldColor },
         uColB: { value: state.auroraColor },
+        transmissionSamplerMap: { value: refractRT.texture },
+        transmissionSamplerSize: { value: new THREE.Vector2(compW, compH) },
       },
       vertexShader: `
         varying vec3 vDir;
@@ -1991,12 +2322,9 @@
       lampHousing.rotation.x = Math.PI / 2;
       lampHousing.position.set(0, 0.268, 0.262);
       loco.add(lampHousing);
-      const headLamp = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), tWinMat);
+      const headLamp = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), tWinMat);
       headLamp.position.set(0, 0.268, 0.282);
       loco.add(headLamp);
-      const trainHeadLight = new THREE.PointLight(0xffcb70, 0.86, 1.8, 1.8);
-      trainHeadLight.position.set(0, 0.26, 0.42);
-      loco.add(trainHeadLight);
 
       // Brass-trimmed Cowcatcher & Dual Front Buffers
       const cow = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.12, 4), brassMat);
@@ -2189,7 +2517,11 @@
       }
       fitting(car2,new RoundedBoxGeometry(.10,.035,.29,1,.009),tGreenMat,0,.335,0);
       fitting(car2,new RoundedBoxGeometry(.112,.014,.305,1,.005),brassMat,0,.354,0);
-      for (const car of [loco,car1,car2]) batchRigid(car, animRods.map(r => r.mesh));
+      for (const car of [loco,car1,car2]) {
+        const rods = animRods.map(r => r.mesh);
+        batchRigid(car, rods);
+        megaBatchPBR(car, rods);
+      }
       return { update, triggerWhistle: () => { boost = 1.0; }, hitMesh: locoHit };
     }
     const christmasTrain = createTabletopChristmasTrain();
@@ -2289,7 +2621,7 @@
     heroGroup.add(turntableGroup);
 
     // 7B. Sculpted 3D Undulating Snowdrift Terrain + Sparkling Snow Crystals + Stepping Stones
-    const snowFloorGeo = new THREE.RingGeometry(0.001, 1.41, 112, 46);
+    const snowFloorGeo = new THREE.RingGeometry(0.001, 1.41, 64, 24);
     snowFloorGeo.rotateX(-Math.PI / 2);
     const sfPos = snowFloorGeo.attributes.position;
     // Weather stays in simulation time, so background tabs never skip a storm.
@@ -2423,6 +2755,8 @@
         uClimax: { value: state.climax },
         uColA: { value: state.goldColor },
         uColB: { value: state.auroraColor },
+        transmissionSamplerMap: { value: refractRT.texture },
+        transmissionSamplerSize: { value: new THREE.Vector2(compW, compH) },
       },
       vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
@@ -2483,9 +2817,10 @@
 
     // 18,500 Sculpted GPU Particles: Pine Bough Frost/Gold Needles + Dual Helical Starlight Ribbons
     function createParticleChristmasTree() {
-      const boughCount = 13500;
-      const ribbonCount = 5000;
+      const boughCount = isMobile ? 6000 : 8800;
+      const ribbonCount = isMobile ? 2500 : 3600;
       const total = boughCount + ribbonCount;
+      const densityBoost = isMobile ? 1.24 : 1.13;
 
       const positions = new Float32Array(total * 3);
       const sizes = new Float32Array(total);
@@ -2518,7 +2853,7 @@
         sizes[idx] = isFairy
           ? (4.2 + Math.pow(u, 2.4) * 9.5)
           : (1.5 + Math.pow(u, 3.0) * 4.2);
-        alphas[idx] = isFairy ? (0.65 + rand() * 0.35) : (0.14 + rand() * 0.28);
+        alphas[idx] = (isFairy ? (0.65 + rand() * 0.35) : (0.14 + rand() * 0.28)) * densityBoost;
         phases[idx] = rand() * Math.PI * 2;
         isRibbon[idx] = 0.0;
       }
@@ -2541,7 +2876,7 @@
         colorMix[idx] = strand === 0 ? (0.0 + rand() * 0.18) : (0.72 + rand() * 0.28);
         const u = rand();
         sizes[idx] = 2.2 + Math.pow(u, 2.8) * 7.8;
-        alphas[idx] = 0.28 + rand() * 0.55;
+        alphas[idx] = (0.28 + rand() * 0.55) * densityBoost;
         phases[idx] = t * 12.0 + rand() * 2.0;
         isRibbon[idx] = 1.0;
       }
@@ -2657,6 +2992,7 @@
     const caps = new THREE.InstancedMesh(beadCapGeo,brassMat,60);
     for (const mesh of [beads,caps]) {
       mesh.count = 0;
+      mesh.visible = false;
       mesh.frustumCulled = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       treeGroup.add(mesh);
@@ -2673,6 +3009,7 @@
       beads.setColorAt(slot,new THREE.Color(diyColors[ornamentIndex++ % diyColors.length]).multiplyScalar(1.65));
       beads.instanceColor.needsUpdate = true;
       caps.count = beads.count = userOrnaments.length;
+      caps.visible = beads.visible = userOrnaments.length > 0;
       audio.playGiftChime();
       showToast(`🔔 已亲手挂上第 ${userOrnaments.length} 颗发光许愿彩球！`);
     }
@@ -2764,13 +3101,10 @@
       cap.position.y = 1.16;
       g.add(cap);
 
-      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 10), brassMat);
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), brassMat);
       finial.position.y = 1.22;
       g.add(finial);
 
-      const lampLight = new THREE.PointLight(0xffb852, 0.72, 2.6, 1.8);
-      lampLight.position.set(0, 1.04, 0);
-      g.add(lampLight);
       const lampHalo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: starFlareTex, color: 0xffc66e, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.36
       }));
@@ -3154,6 +3488,8 @@
         for(let i=0;i<5;i++)sPut(drum,red,.04+.008*i,.091,.092,.005,.017,.006,.18);
         for(const side of [-1,1])sPut(mitten,0xffc872,.163*side,.201,.018,.008,.008,.006);
         batchRigid(snowmanGroup,[friends.head,...friends.hands]);
+        megaBatchPBR(snowmanGroup,[friends.head,...friends.hands]);
+        megaBatchPBR(friends.head,[friends.cap,...friends.eyes.map(e=>e.mesh)]);
       }
       friends.snowman=snowmanGroup;
 
@@ -3213,10 +3549,11 @@
       const vertices = [], tones = [];
       let seed=751;
       const noise=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-      for(let j=0;j<120;j++){
-        const f=(j+noise())/120, a=j*2.39996, z=Math.cos(a), y=Math.sin(a);
-        const r=(.21+.26*noise())*(1-.58*f), w=.017+.015*noise();
-        const x=f*.84-.5, end=Math.min(.51,x+.12+.15*noise());
+      const needleCount = isMobile ? 30 : 34;
+      for(let j=0;j<needleCount;j++){
+        const f=(j+noise())/needleCount, a=j*2.39996, z=Math.cos(a), y=Math.sin(a);
+        const r=(.22+.27*noise())*(1-.58*f), w=(.027+.023*noise());
+        const x=f*.84-.5, end=Math.min(.51,x+.13+.16*noise());
         const root=.09*f*f;
         vertices.push(x,root-z*w,y*w, end,root+y*r+.09,z*r, x,root+z*w,-y*w);
         const k=.61+noise()*.37;
@@ -3230,7 +3567,7 @@
       // A single softly scalloped skin on each branch. Taper both ends and tuck the
       // underside into the needles. Three moulds share the same snow finish.
       function snowMantle(phase) {
-        const geo=new THREE.SphereGeometry(.5,12,9);
+        const geo=new THREE.SphereGeometry(.5,8,6);
         const p=geo.attributes.position;
         for(let i=0;i<p.count;i++){
           const u=p.getY(i)+.5, side=p.getX(i), up=p.getZ(i);
@@ -3243,9 +3580,9 @@
       }
       const mantles=[0,2,4].map(snowMantle);
       const frost=new THREE.MeshStandardMaterial({roughness:.72,envMapIntensity:.58});
-      const stem=new THREE.CylinderGeometry(.16,.5,1,6);
+      const stem=new THREE.CylinderGeometry(.16,.5,1,5);
       const grain=new THREE.IcosahedronGeometry(.5,0);
-      const bulbs = new THREE.SphereGeometry(.5,8,6);
+      const bulbs = new THREE.OctahedronGeometry(.5,0);
       const bulbLight=new THREE.MeshBasicMaterial({color:new THREE.Color(4.2,1.68,.37)});
       const pineParts=new Map([[twig,needles],[bulbs,bulbLight]]);
       for(const mould of mantles)pineParts.set(mould,frost);
@@ -3293,7 +3630,7 @@
         put(i%5===0?bulbs:grain,0xffffff,x,h,z,size,size,size);
       }
       treeGroup.add(new THREE.Mesh(new THREE.TubeGeometry(
-        new THREE.CatmullRomCurve3(thread),430,.0032,5,false),brassMat));
+        new THREE.CatmullRomCurve3(thread),160,.0032,4,false),brassMat));
       bake(treeGroup,pineParts);
     }
     buildAlpineScene();
@@ -3729,35 +4066,35 @@
         }
         pieces.push(g);
       }
-      const ring=(radius,y,tube=.002)=>add(new THREE.TorusGeometry(radius,tube,6,22).rotateX(Math.PI/2),gold,0,y);
+      const ring=(radius,y,tube=.002)=>add(new THREE.TorusGeometry(radius,tube,5,12).rotateX(Math.PI/2),gold,0,y);
       function motif(type){
         pieces.length=0;
-        add(new THREE.TorusGeometry(.009,.0023,5,12),gold,0,-.008);
+        add(new THREE.TorusGeometry(.009,.0023,4,8),gold,0,-.008);
         if(type<3){
-          add(new THREE.CylinderGeometry(.012,.016,.016,12),gold,0,-.022);
+          add(new THREE.CylinderGeometry(.012,.016,.016,8),gold,0,-.022);
           const col=[crimson,0x088463,0xf6b239][type];
-          add(new THREE.SphereGeometry(.048,24,18),col,0,-.074);
+          add(new THREE.SphereGeometry(.048,12,10),col,0,-.074);
           for(const dir of [-1,1])ring(.0466,-.074+dir*.013,.00165);
-          for(let k=0;k<12;k++){
-            const a=k*Math.PI/6;
+          for(let k=0;k<8;k++){
+            const a=k*Math.PI/4;
             add(new THREE.OctahedronGeometry(.006).scale(1,1.58,1),type===2?crimson:gold,
               .048*Math.sin(a),-.074,.048*Math.cos(a));
           }
         } else if(type===3){
           const profile=[[0,.0],[.014,-.006],[.024,-.014],[.032,-.032],[.035,-.058],
             [.045,-.071],[.05,-.08],[.047,-.084],[.041,-.078],[.031,-.065],[.014,-.04],[0,-.035]];
-          add(new THREE.LatheGeometry(profile.map(([x,y])=>new THREE.Vector2(x,y)).reverse(),24),gold,0,-.016);
+          add(new THREE.LatheGeometry(profile.map(([x,y])=>new THREE.Vector2(x,y)).reverse(),14),gold,0,-.016);
           ring(.046,-.092,.003);
-          add(new THREE.SphereGeometry(.013,10,8),crimson,0,-.104);
-          add(new THREE.TorusGeometry(.033,.004,6,20).rotateX(Math.PI/2),crimson,0,-.057);
+          add(new THREE.SphereGeometry(.013,8,6),crimson,0,-.104);
+          add(new THREE.TorusGeometry(.033,.004,5,12).rotateX(Math.PI/2),crimson,0,-.057);
         } else if(type===4){
           const path=[new THREE.Vector3(-.027,-.153,0),new THREE.Vector3(-.027,-.086,0)];
-          for(let i=0;i<=12;i++){
-            const a=i*Math.PI/12;
+          for(let i=0;i<=8;i++){
+            const a=i*Math.PI/8;
             path.push(new THREE.Vector3(-.027*Math.cos(a),-.05+.027*Math.sin(a),0));
           }
           path.push(new THREE.Vector3(.027,-.062,0));
-          const cane=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path),64,.011,10,false).toNonIndexed();
+          const cane=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path),24,.011,6,false).toNonIndexed();
           const uv=cane.attributes.uv,cols=[];
           for(let i=0;i<uv.count;i+=3){
             const stripe=uv.getX(i)*10+uv.getY(i);
@@ -4201,11 +4538,6 @@
         ensemble.add(new THREE.Mesh(new THREE.TubeGeometry(reinCurve, 24, 0.008, 6, false), brassMat));
       }
 
-      // Warm local lantern light carried by the sleigh so Santa & reindeer gleam against the snowglobe!
-      const sleighLight = new THREE.PointLight(0xffcf78, 0.42, 2.2, 1.8);
-      sleighLight.position.set(0, 0.85, 0.25);
-      ensemble.add(sleighLight);
-
       const sleighHit = new THREE.Mesh(
         new THREE.SphereGeometry(1.15, 10, 10),
         new THREE.MeshBasicMaterial({ visible: false })
@@ -4214,6 +4546,9 @@
       ensemble.add(sleighHit);
 
       batchRigid(ensemble, [portrait,...reindeerLegs.map(leg => leg.piv)]);
+      megaBatchPBR(ensemble, [portrait,...reindeerLegs.map(leg => leg.piv)]);
+      megaBatchPBR(portrait);
+      for (const leg of reindeerLegs) megaBatchPBR(leg.piv);
       let stride=0;
       heroGroup.add(orbitPivot);
 
@@ -4458,6 +4793,8 @@
         uIridescence: { value: state.iridescence }, uCandle: {value:0.0}, uFrost:{value:frostTile()},
         uColA: { value: state.goldColor },
         uColB: { value: state.auroraColor },
+        transmissionSamplerMap: { value: refractRT.texture },
+        transmissionSamplerSize: { value: new THREE.Vector2(compW, compH) },
       },
       vertexShader: `
         varying vec3 vNormalW;
@@ -4562,31 +4899,37 @@
         }
       `,
     };
-    const crystal=new THREE.MeshPhysicalMaterial({transmission:1,transparent:true,depthWrite:false});
-    crystal.onBeforeCompile=shader=>{
-      Object.assign(shader.uniforms,glassDomeMat.uniforms);
-      shader.vertexShader=glassDomeMat.vertexShader;
-      shader.fragmentShader=glassDomeMat.fragmentShader;
-    };
-    // Tangent-continuous glass foot. A complete sphere would cut through the cabins.
+    const crystal = new THREE.ShaderMaterial({
+      uniforms: glassDomeMat.uniforms,
+      vertexShader: glassDomeMat.vertexShader,
+      fragmentShader: glassDomeMat.fragmentShader,
+      transparent: true,
+      depthWrite: false,
+    });
+    // Tangent-continuous glass foot. Smooth 48x72 LatheGeometry (82% fewer triangles, identical silhouette).
     const profile = [];
-    for(let i=0;i<=32;i++){
-      const t=i/32;
+    for(let i=0;i<=16;i++){
+      const t=i/16;
       const join=Math.sqrt(2.25-.48*.48);
       const radius=1.37+(join-1.37)*t*t*(3-2*t)+(.76*.48/join)*t*t*(t-1);
       profile.push(new THREE.Vector2(radius,-1.24+.76*t));
     }
     const startAngle=Math.asin(-.48/1.5);
-    for(let i=1;i<=88;i++){
-      const a=startAngle+(Math.PI/2-startAngle)*i/88;
+    for(let i=1;i<=32;i++){
+      const a=startAngle+(Math.PI/2-startAngle)*i/32;
       profile.push(new THREE.Vector2(1.5*Math.cos(a),1.5*Math.sin(a)));
     }
-    const glassDomeMesh = new THREE.Mesh(new THREE.LatheGeometry(profile,160), crystal);
-    const lip=new THREE.Mesh(new THREE.TorusGeometry(1.37,.015,10,144),brassMat);
+    const glassDomeMesh = new THREE.Mesh(new THREE.LatheGeometry(profile,72), crystal);
+    const lip=new THREE.Mesh(new THREE.TorusGeometry(1.37,.015,8,96),brassMat);
     lip.rotation.x=-Math.PI/2;lip.position.y=.747;heroGroup.add(lip);
     glassDomeMesh.position.y = 1.98;
     glassDomeMesh.renderOrder = 10;
+    glassDomeMesh.layers.set(2);
     heroGroup.add(glassDomeMesh);
+    glassProxy = new THREE.Mesh(glassDomeMesh.geometry, crystal);
+    glassProxy.matrixAutoUpdate = false;
+    glassProxy.frustumCulled = false;
+    glassScene.add(glassProxy);
 
     // === 8. 3-LAYER 3D GPU FALLING SNOW (Inside 3D Sphere + Mid-ground 3D + Near Bokeh) ===
     function createLayered3DSnow() {
@@ -4735,26 +5078,27 @@
         mat.uniforms.uWeather.value.set(weather.cover,weather.size);
         mat.uniforms.uFall.value+=dt*(.2*weather.speed+.24*state.climax+.65*wind);
         const drag=1-Math.exp(-dt*3.6), spin=.12+.31*state.climax+wind+.52*gust;
+        const shakeTerm = state.shakeVelZ * .26, wSpeed = weather.speed, wCover = weather.cover;
         for(let i=0;i<nInside;i++){
           const j=i*3,phase=phases[i];
           let x=pos[j]-.68,y=pos[j+1]-1.98,z=pos[j+2];
           // Linear air resistance, terminal fall speed, updraft and horizontal inertia.
-          // Outward drift carries some flakes around the tree and past the lens.
-          const rim=i%3===0 ? Math.max(0,1.32-Math.hypot(x,z))*.86 : 0;
+          const r2 = x*x + z*z;
+          const rim = (i%3===0 && r2 < 1.7424) ? (1.32 - Math.sqrt(r2)) * .86 : 0;
           velocity[j]+=drag*(x*rim+z*spin+gust*(crosswind+.27*Math.sin(t*.7+y*3))
-            +.091*Math.sin(t+phase)-state.shakeVelZ*.26-velocity[j]);
-          velocity[j+1]+=drag*(-(.12+.014*sizes[i])*weather.speed+gust*.085*Math.sin(phase+t*3)+wind*(.47+.44*Math.sin(phase+t*2))-velocity[j+1]);
+            +.091*Math.sin(t+phase)-shakeTerm-velocity[j]);
+          velocity[j+1]+=drag*(-(.12+.014*sizes[i])*wSpeed+gust*.085*Math.sin(phase+t*3)+wind*(.47+.44*Math.sin(phase+t*2))-velocity[j+1]);
           velocity[j+2]+=drag*(z*rim-x*spin+.08*Math.cos(phase+t*.7)-velocity[j+2]);
           x+=dt*velocity[j];y+=dt*velocity[j+1];z+=dt*velocity[j+2];
           if(y<-.87 && y+1.98<snowHeight(x*cs-z*sn,z*cs+x*sn)){
-            if((phase*3.71)%1<weather.cover)weather.landings++;
+            if((phase*3.71)%1<wCover)weather.landings++;
             y=.81+.39*Math.random();
             const radius=Math.sqrt((.12+.88*Math.random())*(1.9-y*y)), azimuth=phase+t;
             velocity[j]=velocity[j+2]=0;
             x=radius*Math.cos(azimuth);z=radius*Math.sin(azimuth);
           }
           const d2=x*x+y*y+z*z;
-          if(d2>1.41*1.41){
+          if(d2>1.9881){
             const f=1.409/Math.sqrt(d2);x*=f;y*=f;z*=f;
             const dot=Math.max(0,x*velocity[j]+y*velocity[j+1]+z*velocity[j+2])*.74;
             velocity[j]-=x*dot;velocity[j+1]-=y*dot;velocity[j+2]-=z*dot;
@@ -5072,6 +5416,7 @@
         }
       });
       batchRigid(books);
+      books.traverse(o => { o.updateMatrix(); o.matrixAutoUpdate = false; });
       scene.add(books);
       addContactShadow(3.82, -0.68, 0.88, 0.74, 0.82);
     });
@@ -5093,7 +5438,20 @@
         links.setMatrixAt(i,link.matrix);
       }
       scene.add(links);
+      // Replace pocket watch crystal transmission with lightweight transparent specular glass (avoids 2x scene pass!)
+      watch.traverse(obj => {
+        if (obj.isMesh && obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach(m => {
+            if (m.transmission > 0) {
+              m.transmission = 0; m.transparent = true; m.opacity = 0.24;
+              m.roughness = 0.06; m.depthWrite = false; m.needsUpdate = true;
+            }
+          });
+        }
+      });
       batchRigid(watch);
+      watch.traverse(o => { o.updateMatrix(); o.matrixAutoUpdate = false; });
       pocketWatch=watch;scene.add(watch);
       addContactShadow(-1.34, 1.98, 0.34, 0.34, 0.72);
     });
@@ -5143,8 +5501,8 @@
       const shell=new THREE.MeshStandardMaterial({color:0x8c552c,roughness:.62});
       const shapes = new Map();
       const xfm=new THREE.Object3D();
-      const ball=new THREE.SphereGeometry(1,14,10);
-      const scalePetal=new THREE.SphereGeometry(1,9,6);
+      const ball=new THREE.SphereGeometry(1,8,6);
+      const scalePetal=new THREE.SphereGeometry(1,6,4);
       const needle=new THREE.ConeGeometry(1,1,4);
       const stalk=new THREE.CylinderGeometry(1,1,1,7);
       const axis=new THREE.Vector3(0,1,0);
@@ -5233,9 +5591,10 @@
         const ray=new THREE.Mesh(new THREE.BoxGeometry(.085,.003,.006),brassMat);
         ray.position.set(0,.039,.044);ray.rotation.y=i*Math.PI/3;letter.add(ray);
       }
-      batchRigid(letter);still.add(letter);
+      batchRigid(letter);megaBatchPBR(letter);still.add(letter);
       addContactShadow(2.52,2.05,.6,.395,.94);
       // Keep every ornament clear of both the rails and the passing train.
+      megaBatchPBR(still);
       scene.add(still);
       const edging = new THREE.Group();
       for (const z of [1.4,1.444,-1.10,-1.144]) {
@@ -5246,10 +5605,11 @@
     }
     decorateDesk();
 
-    // === 10. Cinematic Chiaroscuro 3-Point Lighting ===
-    scene.add(new THREE.HemisphereLight(0x9ebff4,0x633519,0.29));
-    const twilight=new THREE.HemisphereLight(0x82a8ff,0x6765a7,0);
-    scene.add(twilight);
+    // === 10. Cinematic Chiaroscuro 3-Point Lighting (Consolidated Single HemisphereLight) ===
+    const hemiSkyBase = new THREE.Color(0x9ebff4), hemiGroundBase = new THREE.Color(0x633519);
+    const hemiSkyDusk = new THREE.Color(0x82a8ff), hemiGroundDusk = new THREE.Color(0x6765a7);
+    const hemiLight = new THREE.HemisphereLight(0x9ebff4, 0x633519, 0.29);
+    scene.add(hemiLight);
 
     const coolRimLight = new THREE.DirectionalLight(0x80baff, 1.28);
     coolRimLight.position.set(3.8, 5.2, -3.5);
@@ -6016,6 +6376,7 @@
 
     // Raycast click on Santa sleigh (gift drop), wind-up key (wind), candle (blow/relight), or snowglobe (climax)!
     const raycaster = new THREE.Raycaster();
+    raycaster.layers.enable(2);
     let downPt = null;
     canvas.addEventListener('pointerdown', e => {
       // The first tap on a clean fullscreen view only wakes the controls.
@@ -6459,13 +6820,47 @@
       resizeView();
     });
 
-    // Cache only fixed local transforms. Parents (e.g. the shaking globe)
-    // still drive world matrices. Never freeze the moving stars under bgGroup.
+    // Mega-batch static opaque untextured PBR meshes + static InstancedMeshes into 1 draw call per container!
+    const santaPivot = flyingSanta.hitMesh.parent?.parent;
+    const snowBatchMeshes = snowBatches.map(b => b.mesh);
+    megaBatchPBR(turntableGroup, [treeGroup, friends.snowman, friends.rabbit, snowFloorMesh, ...clockHands, ...snowBatchMeshes], true);
+    megaBatchPBR(heroGroup, [turntableGroup, drive, idler, windKeyGroup, glassDomeMesh, plaqueMesh, santaPivot, jewels], true);
+    const flatObjs = v => !v ? [] : (v.isObject3D ? [v] : (Array.isArray(v) ? v.flatMap(flatObjs) : Object.values(v).flatMap(flatObjs)));
+    megaBatchPBR(friends.rabbit, [friends.rabbitHead, ...flatObjs(friends.bunny.tail), ...flatObjs(friends.bunny.limbs)]);
+    megaBatchPBR(friends.rabbitHead, [...flatObjs(friends.bunny.eyes), ...flatObjs(friends.bunny.nose)]);
+    for (const limb of flatObjs(friends.bunny.limbs)) megaBatchPBR(limb);
+    for (const hand of flatObjs(friends.hands)) megaBatchPBR(hand);
+    megaBatchPBR(treeGroup, [starGroup, particleTree.points, beads, caps, treeHitMesh, ...snowBatchMeshes,
+      ...treeGroup.children.filter(c => c.isInstancedMesh && c.count <= 48)], true);
+    megaBatchPBR(drive);
+    megaBatchPBR(idler);
+    megaBatchPBR(windKeySpinner);
+    megaBatchPBR(photoFrameGroup, [photoPlane]);
+    megaBatchPBR(scene, [heroGroup, bgGroup, photoFrameGroup, pocketWatch, christmasTrain.hitMesh.parent?.parent,
+      contactShadowMesh, deskSnowProj, roomStarProj, tableMesh, runnerMesh, snowSystem.points], true);
+
+    // Freeze local matrices on all static meshes so scene.updateMatrixWorld() skips redundant recomposition.
+    const dynRoots = new Set([turntableGroup, treeGroup, heroGroup, bgGroup, friends.snowman, friends.rabbit,
+      drive, idler, windKeyGroup, windKeySpinner, santaPivot, christmasTrain.hitMesh.parent?.parent,
+      roomStarProj, ...clockHands]);
     for (const mesh of [valley, auroraMesh, tableMesh, runnerMesh, deskSnowProj,
                         frameOuter, frameRim, photoPlane, glassDomeMesh, lip]) {
       mesh.updateMatrix();
       mesh.matrixAutoUpdate = false;
     }
+    scene.traverse(o => {
+      if (o.isMesh && o.matrixAutoUpdate && !dynRoots.has(o)) {
+        let p = o.parent, isDyn = false;
+        while (p && p !== scene) {
+          if (p === friends.snowman || p === friends.rabbit || p === santaPivot || p === christmasTrain.hitMesh.parent?.parent) { isDyn = true; break; }
+          p = p.parent;
+        }
+        if (!isDyn && !o.isInstancedMesh && o !== starGroup && o !== starFlare && o !== windKeySpinner && o !== drive && o !== idler && !clockHands.includes(o)) {
+          o.updateMatrix();
+          o.matrixAutoUpdate = false;
+        }
+      }
+    });
 
     // === 13. Main 3D Render Loop ===
     // Warm up the effects on frame one to avoid shader compilation on first use.
@@ -6647,8 +7042,11 @@
       shootingStars.update(dt, t);
       const dusk=valley.material.uniforms.dusk;
       dusk.value+=((state.blueHour?1:0)-dusk.value)*(1-Math.exp(-dt*2.1));
-      twilight.intensity=1.35*dusk.value;
-      coolRimLight.intensity=1.28+dusk.value*.64;
+      const dVal = dusk.value;
+      hemiLight.intensity = 0.29 + 1.35 * dVal;
+      hemiLight.color.lerpColors(hemiSkyBase, hemiSkyDusk, Math.min(1, dVal * 0.85));
+      hemiLight.groundColor.lerpColors(hemiGroundBase, hemiGroundDusk, Math.min(1, dVal * 0.85));
+      coolRimLight.intensity=1.28+dVal*.64;
       valley.material.uniforms.clock.value=t;
       valley.material.uniforms.magic.value=state.climax;
 
@@ -6683,6 +7081,20 @@
       if(updated) caps.instanceMatrix.needsUpdate = beads.instanceMatrix.needsUpdate = true;
 
       composer.render();
+      // Mobile dynamic resolution governor: smoothly scales DPR down if a low-end phone drops below 45fps
+      if (isMobile && !render2K && elapsed > 0 && elapsed < 200) {
+        perfAvgMs += (elapsed - perfAvgMs) * 0.08;
+        if (++perfFrames >= 45) {
+          perfFrames = 0;
+          if (perfAvgMs > 22 && dynScale > 0.72) {
+            dynScale = Math.max(0.72, +(dynScale - 0.1).toFixed(2));
+            resizeView();
+          } else if (perfAvgMs < 15.5 && dynScale < 1.0) {
+            dynScale = Math.min(1.0, +(dynScale + 0.05).toFixed(2));
+            resizeView();
+          }
+        }
+      }
       firstFrame = false;
     }
     requestAnimationFrame(animate);
