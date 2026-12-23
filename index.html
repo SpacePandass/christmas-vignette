@@ -678,6 +678,14 @@
       _scriptCache.set(src, p);
       return p;
     }
+    function loadToneOnce() {
+      return loadScriptOnce('./assets/Tone.js').then(() => {
+        if (isMobile && typeof Tone !== 'undefined' && !window.__toneCtxInit) {
+          window.__toneCtxInit = true;
+          try { Tone.context.lookAhead = 0.25; } catch {}
+        }
+      });
+    }
     const {
       THREE,
       OrbitControls,
@@ -5708,12 +5716,8 @@
       async ensureInit() {
         if (this.ready) return;
         if (typeof Tone === 'undefined') {
-          await loadScriptOnce('./assets/Tone.js').catch(() => {});
+          await loadToneOnce().catch(() => {});
           if (typeof Tone === 'undefined') return;
-        }
-        // Give mobile audio scheduling extra lookAhead on the existing Tone.context (never swap context after gesture!)
-        if (isMobile) {
-          try { Tone.context.lookAhead = 0.2; } catch {}
         }
         await Tone.start();
         // More than one first-gesture event may resume the same context.
@@ -5721,35 +5725,39 @@
         const limiter = new Tone.Limiter(-3).toDestination();
         this.masterGain = new Tone.Gain(0.0).connect(limiter);
         this.cozyGain = new Tone.Gain(0.0).connect(limiter);
-        this.analyser = new Tone.Analyser('fft', 32);
-        this.masterGain.connect(this.analyser);
-        this.snowBus=new Tone.Gain(state.sfxVolume).connect(this.masterGain);
+        this.analyser = isMobile ? null : new Tone.Analyser('fft', 32);
+        if (this.analyser) this.masterGain.connect(this.analyser);
+        this.snowBus = new Tone.Gain(state.sfxVolume).connect(this.masterGain);
         this.snowBus.connect(this.cozyGain);
-        this.gustGain=new Tone.Gain(0).connect(this.snowBus);
-        const gustFilter=new Tone.Filter({type:'bandpass',frequency:380,Q:1.4}).connect(this.gustGain);
-        new Tone.LFO(.11,240,540).start().connect(gustFilter.frequency);
-        this.gustNoise=new Tone.Noise('pink').connect(gustFilter).start();
-        const crunch=(frequency,attack,decay)=>new Tone.NoiseSynth({
-          noise:{type:'pink'},envelope:{attack,decay,sustain:.08,release:.09},volume:-10
-        }).connect(new Tone.Filter({type:'bandpass',frequency,Q:.76}).connect(this.snowBus));
-        this.stepSnow=crunch(1720,.008,.085);
-        this.rubSnow=crunch(780,.058,.21);
-        // Use a single lighter convolution reverb on mobile to eliminate audio-thread CPU spikes
-        const reverb = new Tone.Reverb({ decay: isMobile ? 1.8 : 3.2, wet: isMobile ? 0.26 : 0.34 }).connect(this.masterGain);
-        const delay = new Tone.FeedbackDelay({ delayTime: '8n.', feedback: 0.16, wet: 0.12 }).connect(reverb);
+        this.gustGain = new Tone.Gain(0).connect(this.snowBus);
+        const gustFilter = new Tone.Filter({ type: 'bandpass', frequency: 360, Q: 1.4 }).connect(this.gustGain);
+        // Do NOT start pink-noise wind or LFO until actually needed in snow-play!
+        this.gustLfo = new Tone.LFO(0.11, 240, 520).connect(gustFilter.frequency);
+        this.gustNoise = new Tone.Noise('pink').connect(gustFilter);
+        const crunch = (frequency, attack, decay) => new Tone.NoiseSynth({
+          noise: { type: 'pink' }, envelope: { attack, decay, sustain: 0.08, release: 0.09 }, volume: -10
+        }).connect(new Tone.Filter({ type: 'bandpass', frequency, Q: 0.76 }).connect(this.snowBus));
+        this.stepSnow = crunch(1720, 0.008, 0.085);
+        this.rubSnow = crunch(780, 0.058, 0.21);
 
-        // Cozy Fireplace + Snowy Wind + Distant Bell synthesis bus (reuse lighter reverb on mobile)
-        const cozyReverb = isMobile
-          ? new Tone.Reverb({ decay: 2.2, wet: 0.34 }).connect(this.cozyGain)
+        // On mobile: skip Tone.Reverb (ConvolverNode uses white-noise IR + heavy FFT convolution that causes static/underruns).
+        // Use ultra-clean zero-noise stereo FeedbackDelay instead!
+        const mainBus = isMobile
+          ? new Tone.Gain(1.0).connect(this.masterGain)
+          : new Tone.Reverb({ decay: 3.2, wet: 0.34 }).connect(this.masterGain);
+        const delay = new Tone.FeedbackDelay({ delayTime: '8n.', feedback: isMobile ? 0.22 : 0.16, wet: isMobile ? 0.18 : 0.12 }).connect(mainBus);
+
+        // Cozy Fireplace + Snowy Wind + Distant Bell synthesis bus
+        const cozyBus = isMobile
+          ? new Tone.FeedbackDelay({ delayTime: '4n.', feedback: 0.25, wet: 0.22 }).connect(this.cozyGain)
           : new Tone.Reverb({ decay: 4.5, wet: 0.42 }).connect(this.cozyGain);
         const hearthFilter = new Tone.Filter(185, 'lowpass').connect(this.cozyGain);
         this.hearthNoise = new Tone.Noise('brown');
         this.hearthNoise.volume.value = -16;
         this.hearthNoise.connect(hearthFilter);
 
-        const windFilter = new Tone.Filter({ frequency: 480, type: 'bandpass', Q: 1.8 }).connect(cozyReverb);
-        const windLfo = new Tone.LFO(0.075, 290, 740).start();
-        windLfo.connect(windFilter.frequency);
+        const windFilter = new Tone.Filter({ frequency: 480, type: 'bandpass', Q: 1.8 }).connect(cozyBus);
+        this.windLfo = new Tone.LFO(0.075, 290, 740).connect(windFilter.frequency);
         this.windNoise = new Tone.Noise('pink');
         this.windNoise.volume.value = -21;
         this.windNoise.connect(windFilter);
@@ -5763,42 +5771,48 @@
 
         this.distantBell = new Tone.FMSynth({
           harmonicity: 2.01,
-          modulationIndex: 2.4,
+          modulationIndex: 2.2,
           oscillator: { type: 'sine' },
           envelope: { attack: 0.03, decay: 3.8, sustain: 0.0, release: 4.2 },
           volume: -20,
-        }).connect(cozyReverb);
+        }).connect(cozyBus);
 
         this.musicBox = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'sine' },
-          envelope: { attack: 0.006, decay: 0.95, sustain: 0.05, release: 1.4 },
+          envelope: { attack: 0.008, decay: 0.9, sustain: 0.04, release: 1.3 },
           volume: -9,
         }).connect(delay);
         this.musicBox.maxPolyphony = isMobile ? 8 : 16;
 
-        const pianoFilter = new Tone.Filter(1500, 'lowpass').connect(reverb);
+        const pianoFilter = new Tone.Filter(1500, 'lowpass').connect(mainBus);
         this.feltPiano = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'triangle' },
-          envelope: { attack: 0.015, decay: 0.55, sustain: 0.14, release: 1.0 },
+          envelope: { attack: 0.015, decay: 0.52, sustain: 0.12, release: 0.95 },
           volume: -14,
         }).connect(pianoFilter);
         this.feltPiano.maxPolyphony = isMobile ? 6 : 12;
 
-        const padFilter = new Tone.Filter(950, 'lowpass').connect(reverb);
+        const padFilter = new Tone.Filter(950, 'lowpass').connect(mainBus);
         this.pad = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'sine' },
-          envelope: { attack: 0.9, decay: 0.6, sustain: 0.6, release: 1.8 },
+          envelope: { attack: 0.85, decay: 0.6, sustain: 0.55, release: 1.6 },
           volume: -22,
         }).connect(padFilter);
         this.pad.maxPolyphony = isMobile ? 4 : 8;
 
-        const bellFilter = new Tone.Filter(isMobile ? 7500 : 12000, 'lowpass').connect(reverb);
-        this.bell = new Tone.PolySynth(Tone.FMSynth, {
-          harmonicity: 5.4,
-          modulationIndex: isMobile ? 2.6 : 4.2,
-          envelope: { attack: 0.006, decay: 0.26, sustain: 0.0, release: 0.5 },
-          volume: -21,
-        }).connect(bellFilter);
+        // On mobile: pure sine crystal chime (zero high-frequency FM aliasing static!)
+        this.bell = isMobile
+          ? new Tone.PolySynth(Tone.Synth, {
+              oscillator: { type: 'sine' },
+              envelope: { attack: 0.006, decay: 0.24, sustain: 0.0, release: 0.45 },
+              volume: -22,
+            }).connect(delay)
+          : new Tone.PolySynth(Tone.FMSynth, {
+              harmonicity: 5.4,
+              modulationIndex: 4.2,
+              envelope: { attack: 0.004, decay: 0.28, sustain: 0.0, release: 0.55 },
+              volume: -20,
+            }).connect(mainBus);
         this.bell.maxPolyphony = isMobile ? 4 : 8;
 
         this.setupLoop();
@@ -5903,11 +5917,16 @@
       updateWind(t,wind){
         if(!this.ready || t<(this.nextGust||0))return;
         this.nextGust=t+.16;
-        // Keep pink-noise wind silent during normal listening; only fade in gently during active snow-play wind
-        const target = (state.playSnow && wind > 0.08)
-          ? Math.min(0.11, (wind - 0.08) * 0.14) * (.82 + .18 * Math.sin(t * 2.7))
-          : 0.0;
-        this.gustGain.gain.rampTo(target, .22);
+        // Never run pink-noise wind outside snow-play; start/stop the generator cleanly
+        const want = state.playSnow && wind > 0.1;
+        if (want) {
+          if (this.gustNoise.state !== 'started') { this.gustNoise.start(); this.gustLfo?.start(); }
+          const target = Math.min(0.10, (wind - 0.1) * 0.13) * (.82 + .18 * Math.sin(t * 2.7));
+          this.gustGain.gain.rampTo(target, .22);
+        } else {
+          this.gustGain.gain.rampTo(0.0, .18);
+          if (this.gustNoise.state === 'started') { this.gustNoise.stop('+0.22'); this.gustLfo?.stop('+0.22'); }
+        }
       }
       crunch(rub=false){
         if(!this.ready || !(this.playing||this.cozyActive) || !state.sfxVolume)return;
@@ -5945,7 +5964,7 @@
             setTimeout(() => { if (!this.playing) Tone.Transport.pause(); }, 850);
           }
           if (this.hearthNoise.state !== 'started') this.hearthNoise.start();
-          if (this.windNoise.state !== 'started') this.windNoise.start();
+          if (this.windNoise.state !== 'started') { this.windNoise.start(); this.windLfo?.start(); }
           this.cozyGain.gain.rampTo(0.92, 1.2);
           this.nextBellAt = performance.now() + 26000 + Math.random() * 18000;
           if (!this.cozyTimer) {
@@ -5975,7 +5994,7 @@
           setTimeout(() => {
             if (!this.cozyActive) {
               if (this.hearthNoise?.state === 'started') this.hearthNoise.stop();
-              if (this.windNoise?.state === 'started') this.windNoise.stop();
+              if (this.windNoise?.state === 'started') { this.windNoise.stop(); this.windLfo?.stop(); }
             }
           }, 950);
           if (!this.userMuted && !this.playing) {
@@ -5988,7 +6007,8 @@
         return this.cozyActive;
       }
       getEnergy() {
-        if (!this.ready || !this.playing || !this.analyser) return 0;
+        if (!this.ready || !this.playing) return 0;
+        if (!this.analyser) return state.beat * 0.55;
         const vals = this.analyser.getValue();
         let sum = 0;
         for (let i = 0; i < vals.length; i++) sum += Math.max(0, (vals[i] + 95) / 65);
@@ -6644,7 +6664,7 @@
       if (event?.target === btnMusic || (event?.type === 'keydown' && event.key.toLowerCase() === 'm')) return;
       if (typeof Tone === 'undefined') {
         if (!event) return;
-        loadScriptOnce('./assets/Tone.js').catch(() => {});
+        loadToneOnce().catch(() => {});
         return; // Keep unlock listeners armed so the next gesture runs Tone.start() synchronously!
       }
       if (event && Tone.context.state === 'suspended') {
@@ -6658,8 +6678,8 @@
       }
     }
     for (const name of unlockEvents) window.addEventListener(name,unlockAudio,true);
-    // Prefetch Tone.js immediately after first frame so it is already loaded before the user's first tap
-    setTimeout(() => { if (typeof Tone === 'undefined') loadScriptOnce('./assets/Tone.js').catch(() => {}); }, 120);
+    // Prefetch Tone.js immediately after first frame so it is already loaded with playback buffer before first tap
+    setTimeout(() => { if (typeof Tone === 'undefined') loadToneOnce().catch(() => {}); }, 120);
 
     // Song selector buttons
     document.querySelectorAll('#songGrid .drawer-btn').forEach((btn) => {
