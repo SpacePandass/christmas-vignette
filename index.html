@@ -917,15 +917,12 @@
     const maxSurface = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
     const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
       || (matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) <= 900);
-    // Adaptive dynamic resolution scale (auto-engages on slow mobile GPUs if frame time > 22ms)
-    let dynScale = 1.0, perfAvgMs = 16.0, perfFrames = 0;
-    // 2K is opt-in supersampling. On mobile cap DPR to 1.35 (5x fewer pixels than DPR 3) with FXAA for crisp 60fps.
+    // Keep 100% full native sharpness on both desktop and mobile; 2K is opt-in supersampling.
     let render2K = false;
     function pixelRatio() {
       const longest = Math.max(1, innerWidth, innerHeight);
       const native = devicePixelRatio || 1;
-      const cap = isMobile ? Math.min(native, 1.35) : Math.min(native, 1.5);
-      const target = render2K ? Math.max(native, 2560 / longest) : cap * dynScale;
+      const target = render2K ? Math.max(native, 2560 / longest) : native;
       return Math.min(target, maxSurface / longest);
     }
     const pointScale = {value:pixelRatio()};
@@ -1079,22 +1076,28 @@
 
     const fsVert = `varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
-    const mkRT = (w, h, depth = false) => new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
+    const supported = format => gl.getInternalformatParameter ? Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) || []) : [];
+    const depthSamples = supported(gl.DEPTH_COMPONENT24);
+    const maxMsaa = 2;
+    const msaaSamples = supported(gl.RGBA16F).find(n => n <= maxMsaa && depthSamples.includes(n)) || 0;
+
+    const mkRT = (w, h, depth = false, samples = 0) => new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: depth,
       stencilBuffer: false,
       generateMipmaps: false,
+      samples,
     });
 
     let compW = canvas.width, compH = canvas.height;
-    const sceneRT = mkRT(compW, compH, true);
-    const refractScale = isMobile ? 0.5 : 0.75;
-    const refractRT = mkRT(Math.round(compW * refractScale), Math.round(compH * refractScale), false);
-    // Start Dual-Kawase pyramid at 1/4 res (W/4 -> W/8 -> W/16 on desktop; W/4 -> W/8 on mobile)
+    const sceneRT = mkRT(compW, compH, true, msaaSamples);
+    // Full 1:1 native resolution refraction target — sharper than Three.js's 1024px transmission buffer!
+    const refractRT = mkRT(compW, compH, false, 0);
+    // Dual-Kawase bloom pyramid (1/4 -> 1/8 -> 1/16 on desktop; 1/4 -> 1/8 on mobile)
     const bloomLevels = isMobile ? 2 : 3;
-    const bloomMips = Array.from({ length: bloomLevels }, (_, i) => mkRT(compW >> (i + 2), compH >> (i + 2), false));
+    const bloomMips = Array.from({ length: bloomLevels }, (_, i) => mkRT(compW >> (i + 2), compH >> (i + 2), false, 0));
 
     const bloomPrefilterMat = new THREE.ShaderMaterial({
       depthTest: false, depthWrite: false,
@@ -1226,27 +1229,8 @@
         }
 
         void main() {
+          // Direct 1:1 native-resolution MSAA sample (zero FXAA blur!)
           vec3 col = max(texture2D(tScene, vUv).rgb, vec3(0.0));
-          // Fast edge-adaptive FXAA (early-outs on ~90% of pixels, eliminates 4x MSAA HalfFloat cost)
-          vec3 cNW = max(texture2D(tScene, vUv + vec2(-uTexel.x, -uTexel.y)).rgb, vec3(0.0));
-          vec3 cNE = max(texture2D(tScene, vUv + vec2( uTexel.x, -uTexel.y)).rgb, vec3(0.0));
-          vec3 cSW = max(texture2D(tScene, vUv + vec2(-uTexel.x,  uTexel.y)).rgb, vec3(0.0));
-          vec3 cSE = max(texture2D(tScene, vUv + vec2( uTexel.x,  uTexel.y)).rgb, vec3(0.0));
-          float lM = lumaOf(col), lNW = lumaOf(cNW), lNE = lumaOf(cNE), lSW = lumaOf(cSW), lSE = lumaOf(cSE);
-          float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
-          float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-          if (lMax - lMin > max(0.05, lMax * 0.14)) {
-            vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
-            float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
-            float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-            dir = clamp(dir * rcpDirMin, vec2(-4.0), vec2(4.0)) * uTexel;
-            vec3 rgbA = 0.5 * (max(texture2D(tScene, vUv + dir * (1.0/3.0 - 0.5)).rgb, 0.0)
-                             + max(texture2D(tScene, vUv + dir * (2.0/3.0 - 0.5)).rgb, 0.0));
-            vec3 rgbB = rgbA * 0.5 + 0.25 * (max(texture2D(tScene, vUv + dir * -0.5).rgb, 0.0)
-                                           + max(texture2D(tScene, vUv + dir *  0.5).rgb, 0.0));
-            float lB = lumaOf(rgbB);
-            col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
-          }
 
           // Add Dual-Kawase bloom
           col += max(texture2D(tBloom, vUv).rgb, vec3(0.0)) * (uBloomStrength * 0.58);
@@ -1287,7 +1271,7 @@
         compW = Math.max(1, Math.floor(w));
         compH = Math.max(1, Math.floor(h));
         sceneRT.setSize(compW, compH);
-        refractRT.setSize(Math.max(1, Math.round(compW * refractScale)), Math.max(1, Math.round(compH * refractScale)));
+        refractRT.setSize(compW, compH);
         for (let i = 0; i < bloomLevels; i++) {
           bloomMips[i].setSize(Math.max(1, compW >> (i + 2)), Math.max(1, compH >> (i + 2)));
         }
@@ -7081,20 +7065,6 @@
       if(updated) caps.instanceMatrix.needsUpdate = beads.instanceMatrix.needsUpdate = true;
 
       composer.render();
-      // Mobile dynamic resolution governor: smoothly scales DPR down if a low-end phone drops below 45fps
-      if (isMobile && !render2K && elapsed > 0 && elapsed < 200) {
-        perfAvgMs += (elapsed - perfAvgMs) * 0.08;
-        if (++perfFrames >= 45) {
-          perfFrames = 0;
-          if (perfAvgMs > 22 && dynScale > 0.72) {
-            dynScale = Math.max(0.72, +(dynScale - 0.1).toFixed(2));
-            resizeView();
-          } else if (perfAvgMs < 15.5 && dynScale < 1.0) {
-            dynScale = Math.min(1.0, +(dynScale + 0.05).toFixed(2));
-            resizeView();
-          }
-        }
-      }
       firstFrame = false;
     }
     requestAnimationFrame(animate);
