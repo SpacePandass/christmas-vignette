@@ -5711,10 +5711,9 @@
           await loadScriptOnce('./assets/Tone.js').catch(() => {});
           if (typeof Tone === 'undefined') return;
         }
-        // Mobile browsers need a playback-sized audio buffer to prevent WebGL+WebAudio underrun crackling
-        if (isMobile && !this._ctxConfigured) {
-          this._ctxConfigured = true;
-          try { Tone.setContext(new Tone.Context({ latencyHint: 'playback', lookAhead: 0.22 })); } catch {}
+        // Give mobile audio scheduling extra lookAhead on the existing Tone.context (never swap context after gesture!)
+        if (isMobile) {
+          try { Tone.context.lookAhead = 0.2; } catch {}
         }
         await Tone.start();
         // More than one first-gesture event may resume the same context.
@@ -5771,36 +5770,36 @@
         }).connect(cozyReverb);
 
         this.musicBox = new Tone.PolySynth(Tone.Synth, {
-          maxPolyphony: isMobile ? 8 : 16,
           oscillator: { type: 'sine' },
           envelope: { attack: 0.006, decay: 0.95, sustain: 0.05, release: 1.4 },
           volume: -9,
         }).connect(delay);
+        this.musicBox.maxPolyphony = isMobile ? 8 : 16;
 
         const pianoFilter = new Tone.Filter(1500, 'lowpass').connect(reverb);
         this.feltPiano = new Tone.PolySynth(Tone.Synth, {
-          maxPolyphony: isMobile ? 6 : 12,
           oscillator: { type: 'triangle' },
           envelope: { attack: 0.015, decay: 0.55, sustain: 0.14, release: 1.0 },
           volume: -14,
         }).connect(pianoFilter);
+        this.feltPiano.maxPolyphony = isMobile ? 6 : 12;
 
         const padFilter = new Tone.Filter(950, 'lowpass').connect(reverb);
         this.pad = new Tone.PolySynth(Tone.Synth, {
-          maxPolyphony: isMobile ? 4 : 8,
           oscillator: { type: 'sine' },
           envelope: { attack: 0.9, decay: 0.6, sustain: 0.6, release: 1.8 },
           volume: -22,
         }).connect(padFilter);
+        this.pad.maxPolyphony = isMobile ? 4 : 8;
 
         const bellFilter = new Tone.Filter(isMobile ? 7500 : 12000, 'lowpass').connect(reverb);
         this.bell = new Tone.PolySynth(Tone.FMSynth, {
-          maxPolyphony: isMobile ? 4 : 8,
           harmonicity: 5.4,
           modulationIndex: isMobile ? 2.6 : 4.2,
           envelope: { attack: 0.006, decay: 0.26, sustain: 0.0, release: 0.5 },
           volume: -21,
         }).connect(bellFilter);
+        this.bell.maxPolyphony = isMobile ? 4 : 8;
 
         this.setupLoop();
         this.ready = true;
@@ -6644,9 +6643,9 @@
       if (audio.playing || audio.userMuted || state.cozyMode) return removeUnlock();
       if (event?.target === btnMusic || (event?.type === 'keydown' && event.key.toLowerCase() === 'm')) return;
       if (typeof Tone === 'undefined') {
-        if (!event) return; // Don't force-load Tone.js before user gesture on initial probe
-        await loadScriptOnce('./assets/Tone.js').catch(() => {});
-        if (typeof Tone === 'undefined') return;
+        if (!event) return;
+        loadScriptOnce('./assets/Tone.js').catch(() => {});
+        return; // Keep unlock listeners armed so the next gesture runs Tone.start() synchronously!
       }
       if (event && Tone.context.state === 'suspended') {
         // Run synchronously inside a trusted user gesture, even if the initial start is pending.
@@ -6659,10 +6658,8 @@
       }
     }
     for (const name of unlockEvents) window.addEventListener(name,unlockAudio,true);
-    // Prefetch Tone.js quietly during idle time after first paint so audio starts instantly on first click
-    const prefetchTone = () => { if (typeof Tone === 'undefined') loadScriptOnce('./assets/Tone.js').catch(() => {}); };
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(prefetchTone, { timeout: 2200 });
-    else setTimeout(prefetchTone, 1600);
+    // Prefetch Tone.js immediately after first frame so it is already loaded before the user's first tap
+    setTimeout(() => { if (typeof Tone === 'undefined') loadScriptOnce('./assets/Tone.js').catch(() => {}); }, 120);
 
     // Song selector buttons
     document.querySelectorAll('#songGrid .drawer-btn').forEach((btn) => {
