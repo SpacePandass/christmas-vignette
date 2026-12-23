@@ -475,7 +475,6 @@
     @media(max-width:465px){.shot-pills{display:grid;grid-template-columns:repeat(5,1fr);width:100%}
       .shot-pill{font-size:10px;padding:6px 0}.shot-pill span{display:none}#snowTools{gap:4px}}
   </style>
-  <script src="./assets/Tone.js"></script>
   <script src="./assets/three-bundle.js"></script>
 </head>
 <body>
@@ -663,9 +662,22 @@
 
   <script src="./assets/assets.js"></script>
   <script src="./assets/alpine.js"></script>
-  <script src="./assets/models.js"></script>
   <script>
     (() => {
+    const _scriptCache = new Map();
+    function loadScriptOnce(src) {
+      if (_scriptCache.has(src)) return _scriptCache.get(src);
+      const p = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+      _scriptCache.set(src, p);
+      return p;
+    }
     const {
       THREE,
       OrbitControls,
@@ -1354,12 +1366,15 @@
       return tex;
     }
 
-    if (window.HDRI_ASSETS && window.HDRI_ASSETS.env) {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromEquirectangular(hdriFromB64(window.HDRI_ASSETS.env)).texture;
-      scene.environmentIntensity = 0.42;
-      pmrem.dispose();
+    function applyHDRI() {
+      if (!scene.environment && window.HDRI_ASSETS && window.HDRI_ASSETS.env) {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromEquirectangular(hdriFromB64(window.HDRI_ASSETS.env)).texture;
+        scene.environmentIntensity = 0.42;
+        pmrem.dispose();
+      }
     }
+    applyHDRI();
 
     // === 4. Background Photographic Snowy Pine Forest Bokeh Plate + 3D Climax Aurora ===
     const bgGroup = new THREE.Group();
@@ -5383,62 +5398,66 @@
     deskWarmBounce.position.set(-1.35, 0.95, 1.48);
     scene.add(deskWarmBounce);
 
-    // Right Midground Scanned Antique Books & Pocket Watch (positioned cleanly OUTSIDE the 2.06 train track — ZERO clipping!)
-    loadPolyProp('books', 0.82, false).then((books) => {
-      if (!books) return;
-      books.position.set(3.82, 0.0, -0.68);
-      books.rotation.y = -0.52;
-      // Gently tone down bright top-page striping so the books blend harmoniously into the dark walnut study
-      books.traverse(obj => {
-        if (obj.isMesh && obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach(m => {
-            if (m.color) m.color.multiplyScalar(0.72);
-            if ('envMapIntensity' in m) m.envMapIntensity = 0.28;
-            if ('roughness' in m) m.roughness = Math.max(m.roughness ?? 0.6, 0.76);
-          });
-        }
+    // Right Midground Scanned Antique Books & Pocket Watch (loaded asynchronously after first frame!)
+    let pocketWatch = null;
+    function loadAsyncProps() {
+      loadPolyProp('books', 0.82, false).then((books) => {
+        if (!books) return;
+        books.position.set(3.82, 0.0, -0.68);
+        books.rotation.y = -0.52;
+        // Gently tone down bright top-page striping so the books blend harmoniously into the dark walnut study
+        books.traverse(obj => {
+          if (obj.isMesh && obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(m => {
+              if (m.color) m.color.multiplyScalar(0.72);
+              if ('envMapIntensity' in m) m.envMapIntensity = 0.28;
+              if ('roughness' in m) m.roughness = Math.max(m.roughness ?? 0.6, 0.76);
+            });
+          }
+        });
+        batchRigid(books);
+        books.traverse(o => { o.updateMatrix(); o.matrixAutoUpdate = false; });
+        scene.add(books);
+        addContactShadow(3.82, -0.68, 0.88, 0.74, 0.82);
       });
-      batchRigid(books);
-      books.traverse(o => { o.updateMatrix(); o.matrixAutoUpdate = false; });
-      scene.add(books);
-      addContactShadow(3.82, -0.68, 0.88, 0.74, 0.82);
-    });
 
-    let pocketWatch=null;
-    loadPolyProp('watch', 0.385, false).then((watch) => {
-      if (!watch) return;
-      watch.position.set(-1.34, 0.0, 1.98);
-      watch.rotation.order='YXZ';
-      watch.rotation.set(-1.49,.48,0);
-      watch.position.y=.002-new THREE.Box3().setFromObject(watch,true).min.y;
-      const links=new THREE.InstancedMesh(new THREE.TorusGeometry(.014,.0033,6,12),brassMat,37);
-      const link=new THREE.Object3D();
-      for(let i=0;i<37;i++){
-        const f=i/36;
-        link.position.set(-1.48-.67*f,.016,1.887-.16*Math.sin(f*5.6)+.10*f);
-        link.rotation.set(i%2?.83:1.74,0,.1);
-        link.scale.set(1.28,.83,1);link.updateMatrix();
-        links.setMatrixAt(i,link.matrix);
-      }
-      scene.add(links);
-      // Replace pocket watch crystal transmission with lightweight transparent specular glass (avoids 2x scene pass!)
-      watch.traverse(obj => {
-        if (obj.isMesh && obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach(m => {
-            if (m.transmission > 0) {
-              m.transmission = 0; m.transparent = true; m.opacity = 0.24;
-              m.roughness = 0.06; m.depthWrite = false; m.needsUpdate = true;
-            }
-          });
+      loadPolyProp('watch', 0.385, false).then((watch) => {
+        if (!watch) return;
+        watch.position.set(-1.34, 0.0, 1.98);
+        watch.rotation.order='YXZ';
+        watch.rotation.set(-1.49,.48,0);
+        watch.position.y=.002-new THREE.Box3().setFromObject(watch,true).min.y;
+        const links=new THREE.InstancedMesh(new THREE.TorusGeometry(.014,.0033,6,12),brassMat,37);
+        const link=new THREE.Object3D();
+        for(let i=0;i<37;i++){
+          const f=i/36;
+          link.position.set(-1.48-.67*f,.016,1.887-.16*Math.sin(f*5.6)+.10*f);
+          link.rotation.set(i%2?.83:1.74,0,.1);
+          link.scale.set(1.28,.83,1);link.updateMatrix();
+          links.setMatrixAt(i,link.matrix);
         }
+        scene.add(links);
+        // Replace pocket watch crystal transmission with lightweight transparent specular glass (avoids 2x scene pass!)
+        watch.traverse(obj => {
+          if (obj.isMesh && obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(m => {
+              if (m.transmission > 0) {
+                m.transmission = 0; m.transparent = true; m.opacity = 0.24;
+                m.roughness = 0.06; m.depthWrite = false; m.needsUpdate = true;
+              }
+            });
+          }
+        });
+        batchRigid(watch);
+        watch.traverse(o => { o.updateMatrix(); o.matrixAutoUpdate = false; });
+        pocketWatch=watch;scene.add(watch);
+        addContactShadow(-1.34, 1.98, 0.34, 0.34, 0.72);
       });
-      batchRigid(watch);
-      watch.traverse(o => { o.updateMatrix(); o.matrixAutoUpdate = false; });
-      pocketWatch=watch;scene.add(watch);
-      addContactShadow(-1.34, 1.98, 0.34, 0.34, 0.72);
-    });
+    }
+    if (window.MODEL_ASSETS) loadAsyncProps();
+    else loadScriptOnce('./assets/models.js').then(() => { applyHDRI(); loadAsyncProps(); }).catch(() => {});
 
     // Real 3D Tabletop Walnut & Brushed-Brass Keepsake Photo Frame (cleanly outside train track — ZERO clipping!)
     const photoFrameGroup = new THREE.Group();
@@ -5687,7 +5706,11 @@
         this.nextBellAt = 0;
       }
       async ensureInit() {
-        if (this.ready || typeof Tone === 'undefined') return;
+        if (this.ready) return;
+        if (typeof Tone === 'undefined') {
+          await loadScriptOnce('./assets/Tone.js').catch(() => {});
+          if (typeof Tone === 'undefined') return;
+        }
         await Tone.start();
         // More than one first-gesture event may resume the same context.
         if (this.ready) return;
@@ -6602,8 +6625,12 @@
     }
     async function unlockAudio(event) {
       if (audio.playing || audio.userMuted || state.cozyMode) return removeUnlock();
-      if (typeof Tone === 'undefined' || event?.target === btnMusic ||
-          (event?.type === 'keydown' && event.key.toLowerCase() === 'm')) return;
+      if (event?.target === btnMusic || (event?.type === 'keydown' && event.key.toLowerCase() === 'm')) return;
+      if (typeof Tone === 'undefined') {
+        if (!event) return; // Don't force-load Tone.js before user gesture on initial probe
+        await loadScriptOnce('./assets/Tone.js').catch(() => {});
+        if (typeof Tone === 'undefined') return;
+      }
       if (event && Tone.context.state === 'suspended') {
         // Run synchronously inside a trusted user gesture, even if the initial start is pending.
         Tone.start().catch(()=>{});
@@ -6615,7 +6642,10 @@
       }
     }
     for (const name of unlockEvents) window.addEventListener(name,unlockAudio,true);
-    unlockAudio();
+    // Prefetch Tone.js quietly during idle time after first paint so audio starts instantly on first click
+    const prefetchTone = () => { if (typeof Tone === 'undefined') loadScriptOnce('./assets/Tone.js').catch(() => {}); };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(prefetchTone, { timeout: 2200 });
+    else setTimeout(prefetchTone, 1600);
 
     // Song selector buttons
     document.querySelectorAll('#songGrid .drawer-btn').forEach((btn) => {
