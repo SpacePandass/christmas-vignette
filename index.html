@@ -6359,23 +6359,20 @@
     });
 
     // Raycast click on Santa sleigh (gift drop), wind-up key (wind), candle (blow/relight), or snowglobe (climax)!
+    // Double-click / double-tap on the canvas toggles all UI (hud-hidden) cleanly without triggering raycast clicks.
     const raycaster = new THREE.Raycaster();
     raycaster.layers.enable(2);
-    let downPt = null;
-    canvas.addEventListener('pointerdown', e => {
-      // The first tap on a clean fullscreen view only wakes the controls.
-      if (document.body.classList.contains('immersive-idle')) { downPt = null; return; }
-      downPt = e.isPrimary && e.button === 0 ? {x:e.clientX,y:e.clientY,id:e.pointerId} : null;
-    });
-    canvas.addEventListener('pointermove', e => {
-      if (downPt && Math.hypot(e.clientX-downPt.x,e.clientY-downPt.y)>8) downPt=null;
-    });
-    canvas.addEventListener('pointercancel', () => { downPt=null; });
-    canvas.addEventListener('pointerup', (e) => {
-      const start=downPt;
-      downPt=null;
-      if (!start || start.id!==e.pointerId || Math.hypot(e.clientX-start.x,e.clientY-start.y)>8) return;
-      const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    let downPt = null, lastTap = { t: 0, x: 0, y: 0 }, singleTapTimer = null;
+    function toggleHudVisibility() {
+      const hidden = document.body.classList.toggle('hud-hidden');
+      if (!hidden) {
+        document.body.classList.remove('immersive-idle');
+        if (typeof wakeControls === 'function') wakeControls();
+      }
+      if (typeof syncFocus === 'function') syncFocus();
+    }
+    function handleSingleCanvasTap(clientX, clientY) {
+      const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
       const snowHit=raycaster.intersectObject(friends.snowman,true)[0];
       const bunnyHit=raycaster.intersectObject(friends.rabbit,true)[0];
@@ -6409,6 +6406,35 @@
           showWishCard('🌠 捕捉到平安夜许愿流星 — 心想事成！');
         }
       }
+    }
+    canvas.addEventListener('pointerdown', e => {
+      // The first tap on a clean fullscreen view only wakes the controls.
+      if (document.body.classList.contains('immersive-idle')) { downPt = null; return; }
+      downPt = e.isPrimary && e.button === 0 ? {x:e.clientX,y:e.clientY,id:e.pointerId} : null;
+    });
+    canvas.addEventListener('pointermove', e => {
+      if (downPt && Math.hypot(e.clientX-downPt.x,e.clientY-downPt.y)>8) downPt=null;
+    });
+    canvas.addEventListener('pointercancel', () => { downPt=null; });
+    canvas.addEventListener('pointerup', (e) => {
+      const start=downPt;
+      downPt=null;
+      if (!start || start.id!==e.pointerId || Math.hypot(e.clientX-start.x,e.clientY-start.y)>8) return;
+      const now = performance.now();
+      if (now - lastTap.t <= 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= 28) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+        lastTap.t = 0;
+        toggleHudVisibility();
+        return;
+      }
+      lastTap = { t: now, x: e.clientX, y: e.clientY };
+      const cx = e.clientX, cy = e.clientY;
+      clearTimeout(singleTapTimer);
+      singleTapTimer = setTimeout(() => {
+        singleTapTimer = null;
+        handleSingleCanvasTap(cx, cy);
+      }, 240);
     });
 
     // Rapid Mouse Shake Detector ("Shake the Snowglobe!")
@@ -6487,13 +6513,58 @@
       }
       wakeControls();
     }
-    document.addEventListener('fullscreenchange', syncFullscreen);
-    document.addEventListener('webkitfullscreenchange', syncFullscreen);
-    btnFullscreen.addEventListener('click', async () => {
-      if (!enterFullscreen || !leaveFullscreen) return showToast('浏览器不支持全屏，可按 H 隐藏界面');
+    let autoLandscapeFs = false, pendingLandscapeFs = false;
+    async function requestFsSafe(fromAuto = false) {
+      if (!enterFullscreen || isFullscreen()) { pendingLandscapeFs = false; return true; }
       try {
-        if (isFullscreen()) await leaveFullscreen.call(document);
-        else await enterFullscreen.call(root);
+        await enterFullscreen.call(root);
+        if (fromAuto) autoLandscapeFs = true;
+        pendingLandscapeFs = false;
+        return true;
+      } catch {
+        // Mobile browsers may require a user gesture to enter fullscreen; fulfill automatically on next touch.
+        if (fromAuto) pendingLandscapeFs = true;
+        return false;
+      }
+    }
+    function handleOrientationFullscreen() {
+      if (!isMobile) return;
+      if (!isPortrait()) {
+        window.scrollTo(0, 1);
+        if (!isFullscreen()) requestFsSafe(true);
+      } else {
+        pendingLandscapeFs = false;
+        if (autoLandscapeFs && isFullscreen() && leaveFullscreen) {
+          autoLandscapeFs = false;
+          leaveFullscreen.call(document).catch(() => {});
+        }
+      }
+    }
+    window.addEventListener('pointerdown', () => {
+      if (pendingLandscapeFs && isMobile && !isPortrait() && !isFullscreen()) requestFsSafe(true);
+    }, { passive: true, capture: true });
+    screen.orientation?.addEventListener?.('change', handleOrientationFullscreen);
+    window.addEventListener('orientationchange', handleOrientationFullscreen);
+    if (isMobile && !isPortrait()) handleOrientationFullscreen();
+
+    document.addEventListener('fullscreenchange', () => {
+      if (!isFullscreen()) { autoLandscapeFs = false; pendingLandscapeFs = false; }
+      syncFullscreen();
+    });
+    document.addEventListener('webkitfullscreenchange', () => {
+      if (!isFullscreen()) { autoLandscapeFs = false; pendingLandscapeFs = false; }
+      syncFullscreen();
+    });
+    btnFullscreen.addEventListener('click', async () => {
+      if (!enterFullscreen || !leaveFullscreen) return showToast('浏览器不支持全屏，可按 H 或双击画面隐藏界面');
+      try {
+        if (isFullscreen()) {
+          autoLandscapeFs = false;
+          pendingLandscapeFs = false;
+          await leaveFullscreen.call(document);
+        } else {
+          await enterFullscreen.call(root);
+        }
       } catch {
         showToast('无法切换全屏，请检查浏览器的全屏权限');
       }
@@ -6800,7 +6871,10 @@
       camera.fov = isPortrait() ? 42 : 34;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      if(rotated) setShot(document.querySelector(".shot-pill.active")?.dataset.shot || "hero");
+      if(rotated) {
+        setShot(document.querySelector(".shot-pill.active")?.dataset.shot || "hero");
+        handleOrientationFullscreen();
+      }
       resizeView();
     });
 
